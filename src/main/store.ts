@@ -1,23 +1,61 @@
-// Ajustes e historial, guardados como JSON en la carpeta de datos de la app.
+// Ajustes e historial, guardados como JSON en la carpeta de datos de la app. Se leen del disco cada vez, sin copia en
+// memoria: la app y el servidor MCP (src/mcp) comparten estos archivos y uno pisaría los cambios del otro.
 import { app, nativeImage } from 'electron'
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, watchFile, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { AudioFormat, CookieBrowser, HistoryItem, Mode, Settings } from '@shared/types'
 import { QUALITY_STEPS } from '@shared/types'
 
-function readJson<T>(file: string, fallback: T): T {
+/** En Windows un archivo puede quedar bloqueado un instante (otro proceso, el antivirus): se reintenta hasta ~200 ms. */
+function retryBusy<T>(fn: () => T): T {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return fn()
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? ''
+      if (attempt >= 4 || !['EBUSY', 'EPERM', 'EACCES'].includes(code)) throw err
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+    }
+  }
+}
+
+/**
+ * Lee, cambia y guarda `file` sin que otro proceso (la app o un servidor MCP) lo haga a la vez: el segundo en guardar
+ * borraría el cambio del primero. El bloqueo es el de SQLite sobre un .lock vacío: lo lleva el sistema operativo, así
+ * que se libera solo si el proceso se cierra a medias. El .lock no se borra: otro proceso podría estar esperándolo.
+ */
+function withLock<T>(file: string, fn: () => T): T {
+  const lock = new DatabaseSync(`${file}.lock`)
   try {
-    return JSON.parse(readFileSync(file, 'utf8')) as T
-  } catch {
+    // Con PRAGMA y no con la opción `timeout`, que Node ignora antes de la versión 22.16.
+    lock.exec('PRAGMA busy_timeout = 5000; BEGIN EXCLUSIVE')
+    return fn()
+  } finally {
+    lock.close()
+  }
+}
+
+/**
+ * `strict`: si el archivo existe pero no se puede leer, falla en vez de devolver `fallback`. Es para leer antes de
+ * escribir: guardar encima del valor por defecto borraría los datos del usuario. Si el JSON está dañado, lo aparta con
+ * otro nombre para poder recuperarlo; si no puede apartarlo, también falla.
+ */
+function readJson<T>(file: string, fallback: T, strict = false): T {
+  try {
+    return JSON.parse(retryBusy(() => readFileSync(file, 'utf8'))) as T
+  } catch (err) {
+    if (strict && err instanceof SyntaxError) retryBusy(() => renameSync(file, `${file}.${Date.now()}.bak`))
+    else if (strict && (err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
     return fallback
   }
 }
 
 /** Escritura atómica: primero a .tmp y luego renombrar, para no corromper el archivo si la app se cierra. */
 function writeJson(file: string, data: unknown): void {
-  const tmp = `${file}.tmp`
+  const tmp = `${file}.${process.pid}.tmp`
   writeFileSync(tmp, JSON.stringify(data, null, 2))
-  renameSync(tmp, file)
+  retryBusy(() => renameSync(tmp, file))
 }
 
 // ---------- Ajustes ----------
@@ -40,11 +78,8 @@ function defaults(): Settings {
   }
 }
 
-let settings: Settings | null = null
-
-export function getSettings(): Settings {
-  if (!settings) settings = { ...defaults(), ...readJson<Partial<Settings>>(settingsFile(), {}) }
-  return settings
+export function getSettings(strict = false): Settings {
+  return { ...defaults(), ...readJson<Partial<Settings>>(settingsFile(), {}, strict) }
 }
 
 const MODES: Mode[] = ['video', 'audio']
@@ -53,22 +88,23 @@ const BROWSERS: CookieBrowser[] = ['none', 'firefox', 'edge', 'chrome']
 
 /** Aplica solo los campos válidos; el renderer no es de confianza total. */
 export function updateSettings(patch: Partial<Settings>): Settings {
-  const s = { ...getSettings() }
-  if (typeof patch.outputDir === 'string' && isAbsolute(patch.outputDir)) s.outputDir = patch.outputDir
-  if (patch.defaultMode && MODES.includes(patch.defaultMode)) s.defaultMode = patch.defaultMode
-  if (patch.defaultQuality === 0 || QUALITY_STEPS.includes(patch.defaultQuality as never))
-    s.defaultQuality = patch.defaultQuality as number
-  if (patch.audioFormat && AUDIO.includes(patch.audioFormat)) s.audioFormat = patch.audioFormat
-  if (typeof patch.editorCompatible === 'boolean') s.editorCompatible = patch.editorCompatible
-  if (patch.cookiesBrowser && BROWSERS.includes(patch.cookiesBrowser)) s.cookiesBrowser = patch.cookiesBrowser
-  if (typeof patch.autoUpdateEngine === 'boolean') s.autoUpdateEngine = patch.autoUpdateEngine
-  if (typeof patch.lastEngineCheck === 'number') s.lastEngineCheck = patch.lastEngineCheck
-  if (typeof patch.onboardingDone === 'boolean') s.onboardingDone = patch.onboardingDone
-  if (typeof patch.menuBar === 'boolean') s.menuBar = patch.menuBar
-  if (typeof patch.loginItem === 'string') s.loginItem = patch.loginItem
-  settings = s
-  writeJson(settingsFile(), s)
-  return s
+  return withLock(settingsFile(), () => {
+    const s = getSettings(true)
+    if (typeof patch.outputDir === 'string' && isAbsolute(patch.outputDir)) s.outputDir = patch.outputDir
+    if (patch.defaultMode && MODES.includes(patch.defaultMode)) s.defaultMode = patch.defaultMode
+    if (patch.defaultQuality === 0 || QUALITY_STEPS.includes(patch.defaultQuality as never))
+      s.defaultQuality = patch.defaultQuality as number
+    if (patch.audioFormat && AUDIO.includes(patch.audioFormat)) s.audioFormat = patch.audioFormat
+    if (typeof patch.editorCompatible === 'boolean') s.editorCompatible = patch.editorCompatible
+    if (patch.cookiesBrowser && BROWSERS.includes(patch.cookiesBrowser)) s.cookiesBrowser = patch.cookiesBrowser
+    if (typeof patch.autoUpdateEngine === 'boolean') s.autoUpdateEngine = patch.autoUpdateEngine
+    if (typeof patch.lastEngineCheck === 'number') s.lastEngineCheck = patch.lastEngineCheck
+    if (typeof patch.onboardingDone === 'boolean') s.onboardingDone = patch.onboardingDone
+    if (typeof patch.menuBar === 'boolean') s.menuBar = patch.menuBar
+    if (typeof patch.loginItem === 'string') s.loginItem = patch.loginItem
+    writeJson(settingsFile(), s)
+    return s
+  })
 }
 
 // ---------- Cambio de nombre ----------
@@ -83,11 +119,18 @@ export function migrateFromOldName(): void {
     const dir = app.getPath('userData')
     const old = join(app.getPath('appData'), 'Descargador')
     const files = ['settings.json', 'history.json']
-    if (old === dir || files.some((f) => existsSync(join(dir, f))) || !files.some((f) => existsSync(join(old, f)))) return
+    const isNew = (): boolean => !files.some((f) => existsSync(join(dir, f)))
+    if (old === dir || !isNew() || !files.some((f) => existsSync(join(old, f)))) return
     mkdirSync(dir, { recursive: true })
-    for (const name of [...files, 'thumbs']) {
-      if (existsSync(join(old, name))) cpSync(join(old, name), join(dir, name), { recursive: true })
-    }
+    withLock(settingsFile(), () =>
+      withLock(historyFile(), () => {
+        // La app y el servidor MCP pueden arrancar a la vez: quizá el otro ya copió y guardó algo encima.
+        if (!isNew()) return
+        for (const name of [...files, 'thumbs']) {
+          if (existsSync(join(old, name))) cpSync(join(old, name), join(dir, name), { recursive: true })
+        }
+      })
+    )
   } catch {
     // Sin migración la app arranca igual, con ajustes nuevos.
   }
@@ -99,11 +142,13 @@ const MAX_HISTORY = 500
 const historyFile = (): string => join(app.getPath('userData'), 'history.json')
 const thumbsDir = (): string => join(app.getPath('userData'), 'thumbs')
 
-let history: HistoryItem[] | null = null
+function loadHistory(strict = false): HistoryItem[] {
+  return readJson<HistoryItem[]>(historyFile(), [], strict)
+}
 
-function loadHistory(): HistoryItem[] {
-  if (!history) history = readJson<HistoryItem[]>(historyFile(), [])
-  return history
+/** Avisa cuando cambia el historial, también si lo cambió el servidor MCP. */
+export function watchHistory(onChange: () => void): void {
+  watchFile(historyFile(), { interval: 2000 }, onChange)
 }
 
 function thumbPath(id: string): string {
@@ -122,15 +167,17 @@ function saveThumb(id: string, dataUrl: string | undefined): boolean {
 }
 
 export function addHistory(item: Omit<HistoryItem, 'thumbnail' | 'exists'>, thumbDataUrl?: string): void {
-  const list = loadHistory()
-  // Si se volvió a bajar al mismo archivo, la entrada vieja apunta a lo mismo: se reemplaza.
-  for (let i = list.length - 1; i >= 0; i--) {
-    if (list[i].filePath === item.filePath) rmSync(thumbPath(list.splice(i, 1)[0].id), { force: true })
-  }
-  const hasThumb = saveThumb(item.id, thumbDataUrl)
-  list.unshift({ ...item, thumbnail: hasThumb ? `${item.id}.jpg` : undefined })
-  for (const old of list.splice(MAX_HISTORY)) rmSync(thumbPath(old.id), { force: true })
-  writeJson(historyFile(), list)
+  withLock(historyFile(), () => {
+    const list = loadHistory(true)
+    // Si se volvió a bajar al mismo archivo, la entrada vieja apunta a lo mismo: se reemplaza.
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].filePath === item.filePath) rmSync(thumbPath(list.splice(i, 1)[0].id), { force: true })
+    }
+    const hasThumb = saveThumb(item.id, thumbDataUrl)
+    list.unshift({ ...item, thumbnail: hasThumb ? `${item.id}.jpg` : undefined })
+    for (const old of list.splice(MAX_HISTORY)) rmSync(thumbPath(old.id), { force: true })
+    writeJson(historyFile(), list)
+  })
 }
 
 export function listHistory(): HistoryItem[] {
@@ -148,13 +195,15 @@ export function listHistory(): HistoryItem[] {
 }
 
 export function removeHistory(id: string): void {
-  const list = loadHistory()
-  const i = list.findIndex((h) => h.id === id)
-  if (i >= 0) {
-    list.splice(i, 1)
-    rmSync(thumbPath(id), { force: true })
-    writeJson(historyFile(), list)
-  }
+  withLock(historyFile(), () => {
+    const list = loadHistory(true)
+    const i = list.findIndex((h) => h.id === id)
+    if (i >= 0) {
+      list.splice(i, 1)
+      rmSync(thumbPath(id), { force: true })
+      writeJson(historyFile(), list)
+    }
+  })
 }
 
 /** Últimas descargas cuyo archivo sigue en su lugar (sin leer las miniaturas, para el menú de macOS). */

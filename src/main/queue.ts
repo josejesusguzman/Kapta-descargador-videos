@@ -1,13 +1,22 @@
 // Cola de descargas: hasta 2 en paralelo, con cancelar, reintentar y post-proceso para edición.
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { rmSync } from 'node:fs'
+import { rmSync, statSync } from 'node:fs'
 import type { DownloadRequest, Job } from '@shared/types'
 import { needsRecode, probe, recodeForEditing } from './ffmpeg'
 import { addHistory, fileSize, getSettings } from './store'
 import { download, UserError } from './ytdlp'
 
 const CONCURRENCY = 2
+
+/** El archivo se creó o se movió a su lugar después de `time` (ctime cambia al renombrar). */
+function createdSince(file: string, time: number): boolean {
+  try {
+    return statSync(file).ctimeMs >= time
+  } catch {
+    return false
+  }
+}
 
 export class JobQueue extends EventEmitter<{ update: [Job]; done: [Job]; failed: [Job]; removed: [string]; history: [] }> {
   private jobs = new Map<string, Job>()
@@ -80,6 +89,7 @@ export class JobQueue extends EventEmitter<{ update: [Job]; done: [Job]; failed:
     const { signal } = controller
     const settings = getSettings()
     let filePath: string | undefined
+    const startedAt = Date.now()
     this.patch(job, { status: 'downloading', stage: 'Preparando', percent: 0 }, true)
 
     try {
@@ -104,24 +114,30 @@ export class JobQueue extends EventEmitter<{ update: [Job]; done: [Job]; failed:
       }
 
       this.patch(job, { status: 'done', stage: 'Listo', percent: 100, filePath, speed: undefined, eta: undefined }, true)
-      addHistory(
-        {
-          id: job.id,
-          title: job.request.title,
-          platform: job.request.platform,
-          mode: job.request.mode,
-          filePath,
-          size: fileSize(filePath),
-          createdAt: Date.now()
-        },
-        job.request.thumbnail
-      )
+      try {
+        addHistory(
+          {
+            id: job.id,
+            title: job.request.title,
+            platform: job.request.platform,
+            mode: job.request.mode,
+            filePath,
+            size: fileSize(filePath),
+            createdAt: Date.now()
+          },
+          job.request.thumbnail
+        )
+      } catch (err) {
+        // El archivo ya está en su carpeta: no poder anotarlo no convierte la descarga en un error.
+        console.error('No se pudo guardar en el historial:', err)
+      }
       this.emit('history')
       this.emit('done', job)
     } catch (err) {
       if (signal.aborted) {
-        // Si se canceló durante la optimización, no dejar el archivo a medias de procesar.
-        if (filePath) rmSync(filePath, { force: true })
+        // Si se canceló durante la optimización, no dejar el archivo sin optimizar. Si ya estaba de una descarga
+        // anterior (yt-dlp lo reutiliza sin tocarlo), es del usuario y se conserva.
+        if (filePath && createdSince(filePath, startedAt)) rmSync(filePath, { force: true })
         this.patch(job, { status: 'canceled', stage: 'Cancelado', speed: undefined, eta: undefined }, true)
       } else {
         const message = err instanceof UserError ? err.message : `Error inesperado: ${(err as Error).message}`

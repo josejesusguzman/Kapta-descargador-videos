@@ -98,6 +98,8 @@ function encode(
   signal: AbortSignal
 ): Promise<boolean> {
   return new Promise((resolve) => {
+    // Cancelado antes de empezar (p. ej. mientras se detectaba el encoder): 'abort' ya no se vuelve a emitir.
+    if (signal.aborted) return resolve(false)
     const args = [
       '-hide_banner', '-loglevel', 'error', '-y',
       '-i', input,

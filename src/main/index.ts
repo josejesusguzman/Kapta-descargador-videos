@@ -14,7 +14,7 @@ import {
   windowClosedToMenuBar
 } from './menuBar'
 import { JobQueue } from './queue'
-import { dragIconFor, getSettings, historyHas, listHistory, migrateFromOldName, removeHistory, updateSettings } from './store'
+import { dragIconFor, getSettings, historyHas, listHistory, migrateFromOldName, removeHistory, updateSettings, watchHistory } from './store'
 import { analyze, cleanTempRoot, updateEngine, UserError } from './ytdlp'
 import { isMediaFile } from './ytdlpArgs'
 
@@ -286,6 +286,8 @@ function wireQueueEvents(): void {
   })
   queue.on('removed', (id) => win?.webContents.send('jobs:removed', id))
   queue.on('history', () => win?.webContents.send('history:changed'))
+  // Lo que Claude descarga con el servidor MCP también aparece en la biblioteca.
+  watchHistory(() => win?.webContents.send('history:changed'))
   queue.on('done', (job) => {
     // macOS: lo avisa menuBar.ts, con botón "Mostrar en Finder".
     if (isMac || win?.isFocused() || !Notification.isSupported()) return
