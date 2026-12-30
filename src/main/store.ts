@@ -1,14 +1,11 @@
 // Ajustes e historial, guardados como JSON en la carpeta de datos de la app. Se leen del disco cada vez, sin copia en
 // memoria: la app y el servidor MCP (src/mcp) comparten estos archivos y uno pisaría los cambios del otro.
 import { app, nativeImage } from 'electron'
-import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, watchFile, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, watchFile, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { AudioFormat, CookieBrowser, HistoryItem, Mode, Settings } from '@shared/types'
 import { QUALITY_STEPS } from '@shared/types'
-
-const pause = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-
-const BUSY = ['EBUSY', 'EPERM', 'EACCES']
 
 /** En Windows un archivo puede quedar bloqueado un instante (otro proceso, el antivirus): se reintenta hasta ~200 ms. */
 function retryBusy<T>(fn: () => T): T {
@@ -17,38 +14,24 @@ function retryBusy<T>(fn: () => T): T {
       return fn()
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code ?? ''
-      if (attempt >= 4 || !BUSY.includes(code)) throw err
-      pause(50)
+      if (attempt >= 4 || !['EBUSY', 'EPERM', 'EACCES'].includes(code)) throw err
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
     }
   }
 }
 
-/** Un bloqueo más viejo que esto es de un proceso que se cerró a medias: guardar tarda milisegundos. */
-const LOCK_STALE = 3000
-
 /**
  * Lee, cambia y guarda `file` sin que otro proceso (la app o un servidor MCP) lo haga a la vez: el segundo en guardar
- * borraría el cambio del primero. El bloqueo es un archivo .lock que solo uno puede crear.
+ * borraría el cambio del primero. El bloqueo es el de SQLite sobre un .lock vacío: lo lleva el sistema operativo, así
+ * que se libera solo si el proceso se cierra a medias. El .lock no se borra: otro proceso podría estar esperándolo.
  */
 function withLock<T>(file: string, fn: () => T): T {
-  const lock = `${file}.lock`
-  const deadline = Date.now() + 2 * LOCK_STALE
-  for (;;) {
-    try {
-      closeSync(openSync(lock, 'wx'))
-      break
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code ?? ''
-      if (!['EEXIST', ...BUSY].includes(code) || Date.now() > deadline) throw err
-    }
-    const since = retryBusy(() => statSync(lock, { throwIfNoEntry: false }))?.mtimeMs
-    if (since !== undefined && Date.now() - since > LOCK_STALE) retryBusy(() => rmSync(lock, { force: true }))
-    else pause(10)
-  }
+  const lock = new DatabaseSync(`${file}.lock`, { timeout: 5000 })
   try {
+    lock.exec('BEGIN EXCLUSIVE')
     return fn()
   } finally {
-    retryBusy(() => rmSync(lock, { force: true }))
+    lock.close()
   }
 }
 

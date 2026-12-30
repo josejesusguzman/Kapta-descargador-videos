@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
@@ -204,27 +204,43 @@ describe('servidor MCP', () => {
     expect(saved.map((f) => readFileSync(join(data, f), 'utf8'))).toEqual(['[{"id": "viejo"', '{"defaultMode": '])
   })
 
+  /** Otro proceso que toma el bloqueo de `file`; luego corre `then`. */
+  async function lockElsewhere(file: string, then: string, ...args: string[]) {
+    const script = `const fs = require('node:fs'), { DatabaseSync } = require('node:sqlite'), [file, data] = process.argv.slice(1)
+      const lock = new DatabaseSync(file + '.lock'); lock.exec('BEGIN EXCLUSIVE'); console.log('listo'); ${then}`
+    const child = spawn(process.execPath, ['-e', script, file, ...args])
+    await new Promise((ready) => child.stdout.once('data', ready))
+    return child
+  }
+
   it('espera a que otro proceso termine de guardar el historial', async () => {
     const file = join(app.getPath('userData'), 'history.json')
     const other = JSON.stringify([{ id: 'otro', title: 'Otro', platform: 'Web', mode: 'audio', filePath: join(dir, 'o.mp3'), createdAt: 1 }])
-    // El otro proceso toma el bloqueo y tarda en guardar.
-    const script = `const fs = require('fs'), [file, data] = process.argv.slice(1)
-      fs.writeFileSync(file + '.lock', ''); console.log('listo')
-      setTimeout(() => { fs.writeFileSync(file, data); fs.rmSync(file + '.lock') }, 300)`
-    const child = spawn(process.execPath, ['-e', script, file, other])
-    await new Promise((ready) => child.stdout.once('data', ready))
+    await lockElsewhere(file, 'setTimeout(() => { fs.writeFileSync(file, data); lock.close() }, 300)', other)
     addHistory({ id: 'n', title: 'Nuevo', platform: 'Web', mode: 'audio', filePath: join(dir, 'n.mp3'), createdAt: 2 })
     expect(listHistory().map((h) => h.id)).toEqual(['n', 'otro'])
-    expect(existsSync(`${file}.lock`)).toBe(false)
   })
 
-  it('ignora el bloqueo que dejó un proceso cerrado a medias', () => {
-    const lock = join(app.getPath('userData'), 'settings.json.lock')
-    writeFileSync(lock, '')
-    const old = new Date(Date.now() - 60_000)
-    utimesSync(lock, old, old)
+  it('el bloqueo se libera solo si el otro proceso se cierra a la fuerza', async () => {
+    const child = await lockElsewhere(join(app.getPath('userData'), 'settings.json'), 'setInterval(() => lock, 1000)')
+    const closed = new Promise((done) => child.once('close', done))
+    child.kill('SIGKILL')
+    await closed
+    const start = Date.now()
     expect(updateSettings({ defaultMode: 'audio' }).defaultMode).toBe('audio')
-    expect(existsSync(lock)).toBe(false)
+    expect(Date.now() - start).toBeLessThan(2000)
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('falla enseguida si la carpeta no se puede escribir', () => {
+    const data = app.getPath('userData')
+    chmodSync(data, 0o500)
+    try {
+      const start = Date.now()
+      expect(() => updateSettings({ defaultMode: 'audio' })).toThrow()
+      expect(Date.now() - start).toBeLessThan(1000)
+    } finally {
+      chmodSync(data, 0o700)
+    }
   })
 
   it('resuelve ~ en la carpeta de destino', () => {

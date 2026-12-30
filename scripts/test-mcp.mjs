@@ -65,6 +65,7 @@ async function waitFor(what, check) {
   }
   assert.fail(`No ocurrió: ${what}`)
 }
+const temps = () => readdirSync(os.tmpdir()).filter((f) => f.startsWith('kapta-mcp-'))
 const step = (text) => console.log(`✓ ${text}`)
 
 let client
@@ -112,6 +113,8 @@ try {
     console.log(`· update_engine: ${r.message ?? r.text}`)
     // Si se agotó la espera, la actualización sigue hasta cerrar el servidor: las pruebas de abajo usan uno nuevo.
     await client.close()
+    // Antes de abrir otro: al arrancar, el nuevo borraría los temporales que este hubiera dejado.
+    await waitFor('el servidor borra sus temporales al cerrarse', () => temps().length === 0)
     client = await connect()
   }
 
@@ -121,7 +124,7 @@ try {
   await client.close()
   await pending
   await waitFor('yt-dlp se cierra con el servidor', () => engines() === 0)
-  assert.deepEqual(readdirSync(os.tmpdir()).filter((f) => f.startsWith('kapta-mcp-')), [])
+  assert.deepEqual(temps(), [])
   step('cerrar Claude no deja procesos ni temporales')
 } finally {
   await client?.close().catch(() => undefined)
