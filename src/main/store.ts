@@ -1,10 +1,14 @@
 // Ajustes e historial, guardados como JSON en la carpeta de datos de la app. Se leen del disco cada vez, sin copia en
 // memoria: la app y el servidor MCP (src/mcp) comparten estos archivos y uno pisaría los cambios del otro.
 import { app, nativeImage } from 'electron'
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, watchFile, writeFileSync } from 'node:fs'
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, watchFile, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import type { AudioFormat, CookieBrowser, HistoryItem, Mode, Settings } from '@shared/types'
 import { QUALITY_STEPS } from '@shared/types'
+
+const pause = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
+const BUSY = ['EBUSY', 'EPERM', 'EACCES']
 
 /** En Windows un archivo puede quedar bloqueado un instante (otro proceso, el antivirus): se reintenta hasta ~200 ms. */
 function retryBusy<T>(fn: () => T): T {
@@ -13,21 +17,52 @@ function retryBusy<T>(fn: () => T): T {
       return fn()
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code ?? ''
-      if (attempt >= 4 || !['EBUSY', 'EPERM', 'EACCES'].includes(code)) throw err
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+      if (attempt >= 4 || !BUSY.includes(code)) throw err
+      pause(50)
     }
+  }
+}
+
+/** Un bloqueo más viejo que esto es de un proceso que se cerró a medias: guardar tarda milisegundos. */
+const LOCK_STALE = 3000
+
+/**
+ * Lee, cambia y guarda `file` sin que otro proceso (la app o un servidor MCP) lo haga a la vez: el segundo en guardar
+ * borraría el cambio del primero. El bloqueo es un archivo .lock que solo uno puede crear.
+ */
+function withLock<T>(file: string, fn: () => T): T {
+  const lock = `${file}.lock`
+  const deadline = Date.now() + 2 * LOCK_STALE
+  for (;;) {
+    try {
+      closeSync(openSync(lock, 'wx'))
+      break
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? ''
+      if (!['EEXIST', ...BUSY].includes(code) || Date.now() > deadline) throw err
+    }
+    const since = retryBusy(() => statSync(lock, { throwIfNoEntry: false }))?.mtimeMs
+    if (since !== undefined && Date.now() - since > LOCK_STALE) retryBusy(() => rmSync(lock, { force: true }))
+    else pause(10)
+  }
+  try {
+    return fn()
+  } finally {
+    retryBusy(() => rmSync(lock, { force: true }))
   }
 }
 
 /**
  * `strict`: si el archivo existe pero no se puede leer, falla en vez de devolver `fallback`. Es para leer antes de
- * escribir: guardar encima del valor por defecto borraría los datos del usuario.
+ * escribir: guardar encima del valor por defecto borraría los datos del usuario. Si el JSON está dañado, lo aparta con
+ * otro nombre para poder recuperarlo; si no puede apartarlo, también falla.
  */
 function readJson<T>(file: string, fallback: T, strict = false): T {
   try {
     return JSON.parse(retryBusy(() => readFileSync(file, 'utf8'))) as T
   } catch (err) {
-    if (strict && !(err instanceof SyntaxError) && (err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    if (strict && err instanceof SyntaxError) retryBusy(() => renameSync(file, `${file}.${Date.now()}.bak`))
+    else if (strict && (err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
     return fallback
   }
 }
@@ -69,21 +104,23 @@ const BROWSERS: CookieBrowser[] = ['none', 'firefox', 'edge', 'chrome']
 
 /** Aplica solo los campos válidos; el renderer no es de confianza total. */
 export function updateSettings(patch: Partial<Settings>): Settings {
-  const s = getSettings(true)
-  if (typeof patch.outputDir === 'string' && isAbsolute(patch.outputDir)) s.outputDir = patch.outputDir
-  if (patch.defaultMode && MODES.includes(patch.defaultMode)) s.defaultMode = patch.defaultMode
-  if (patch.defaultQuality === 0 || QUALITY_STEPS.includes(patch.defaultQuality as never))
-    s.defaultQuality = patch.defaultQuality as number
-  if (patch.audioFormat && AUDIO.includes(patch.audioFormat)) s.audioFormat = patch.audioFormat
-  if (typeof patch.editorCompatible === 'boolean') s.editorCompatible = patch.editorCompatible
-  if (patch.cookiesBrowser && BROWSERS.includes(patch.cookiesBrowser)) s.cookiesBrowser = patch.cookiesBrowser
-  if (typeof patch.autoUpdateEngine === 'boolean') s.autoUpdateEngine = patch.autoUpdateEngine
-  if (typeof patch.lastEngineCheck === 'number') s.lastEngineCheck = patch.lastEngineCheck
-  if (typeof patch.onboardingDone === 'boolean') s.onboardingDone = patch.onboardingDone
-  if (typeof patch.menuBar === 'boolean') s.menuBar = patch.menuBar
-  if (typeof patch.loginItem === 'string') s.loginItem = patch.loginItem
-  writeJson(settingsFile(), s)
-  return s
+  return withLock(settingsFile(), () => {
+    const s = getSettings(true)
+    if (typeof patch.outputDir === 'string' && isAbsolute(patch.outputDir)) s.outputDir = patch.outputDir
+    if (patch.defaultMode && MODES.includes(patch.defaultMode)) s.defaultMode = patch.defaultMode
+    if (patch.defaultQuality === 0 || QUALITY_STEPS.includes(patch.defaultQuality as never))
+      s.defaultQuality = patch.defaultQuality as number
+    if (patch.audioFormat && AUDIO.includes(patch.audioFormat)) s.audioFormat = patch.audioFormat
+    if (typeof patch.editorCompatible === 'boolean') s.editorCompatible = patch.editorCompatible
+    if (patch.cookiesBrowser && BROWSERS.includes(patch.cookiesBrowser)) s.cookiesBrowser = patch.cookiesBrowser
+    if (typeof patch.autoUpdateEngine === 'boolean') s.autoUpdateEngine = patch.autoUpdateEngine
+    if (typeof patch.lastEngineCheck === 'number') s.lastEngineCheck = patch.lastEngineCheck
+    if (typeof patch.onboardingDone === 'boolean') s.onboardingDone = patch.onboardingDone
+    if (typeof patch.menuBar === 'boolean') s.menuBar = patch.menuBar
+    if (typeof patch.loginItem === 'string') s.loginItem = patch.loginItem
+    writeJson(settingsFile(), s)
+    return s
+  })
 }
 
 // ---------- Cambio de nombre ----------
@@ -139,15 +176,17 @@ function saveThumb(id: string, dataUrl: string | undefined): boolean {
 }
 
 export function addHistory(item: Omit<HistoryItem, 'thumbnail' | 'exists'>, thumbDataUrl?: string): void {
-  const list = loadHistory(true)
-  // Si se volvió a bajar al mismo archivo, la entrada vieja apunta a lo mismo: se reemplaza.
-  for (let i = list.length - 1; i >= 0; i--) {
-    if (list[i].filePath === item.filePath) rmSync(thumbPath(list.splice(i, 1)[0].id), { force: true })
-  }
-  const hasThumb = saveThumb(item.id, thumbDataUrl)
-  list.unshift({ ...item, thumbnail: hasThumb ? `${item.id}.jpg` : undefined })
-  for (const old of list.splice(MAX_HISTORY)) rmSync(thumbPath(old.id), { force: true })
-  writeJson(historyFile(), list)
+  withLock(historyFile(), () => {
+    const list = loadHistory(true)
+    // Si se volvió a bajar al mismo archivo, la entrada vieja apunta a lo mismo: se reemplaza.
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].filePath === item.filePath) rmSync(thumbPath(list.splice(i, 1)[0].id), { force: true })
+    }
+    const hasThumb = saveThumb(item.id, thumbDataUrl)
+    list.unshift({ ...item, thumbnail: hasThumb ? `${item.id}.jpg` : undefined })
+    for (const old of list.splice(MAX_HISTORY)) rmSync(thumbPath(old.id), { force: true })
+    writeJson(historyFile(), list)
+  })
 }
 
 export function listHistory(): HistoryItem[] {
@@ -165,13 +204,15 @@ export function listHistory(): HistoryItem[] {
 }
 
 export function removeHistory(id: string): void {
-  const list = loadHistory(true)
-  const i = list.findIndex((h) => h.id === id)
-  if (i >= 0) {
-    list.splice(i, 1)
-    rmSync(thumbPath(id), { force: true })
-    writeJson(historyFile(), list)
-  }
+  withLock(historyFile(), () => {
+    const list = loadHistory(true)
+    const i = list.findIndex((h) => h.id === id)
+    if (i >= 0) {
+      list.splice(i, 1)
+      rmSync(thumbPath(id), { force: true })
+      writeJson(historyFile(), list)
+    }
+  })
 }
 
 /** Últimas descargas cuyo archivo sigue en su lugar (sin leer las miniaturas, para el menú de macOS). */

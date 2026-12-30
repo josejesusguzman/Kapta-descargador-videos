@@ -1,11 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DownloadRequest, MediaInfo } from '@shared/types'
 import { JobQueue } from '../main/queue'
-import { addHistory } from '../main/store'
+import { addHistory, getSettings, listHistory, updateSettings } from '../main/store'
+import { app } from './electron'
 import * as engine from '../main/ytdlp'
 import { createServer, resolveOutputDir } from './server'
 
@@ -188,6 +190,41 @@ describe('servidor MCP', () => {
     expect(() =>
       addHistory({ id: '1', title: 't', platform: 'Web', mode: 'audio', filePath: '/x', createdAt: 0 })
     ).toThrow(/EISDIR|EPERM|EACCES/)
+  })
+
+  it('aparta un historial o unos ajustes dañados antes de guardar encima', () => {
+    const data = app.getPath('userData')
+    writeFileSync(join(data, 'history.json'), '[{"id": "viejo"')
+    writeFileSync(join(data, 'settings.json'), '{"defaultMode": ')
+    addHistory({ id: 'n', title: 'Nuevo', platform: 'Web', mode: 'audio', filePath: join(dir, 'n.mp3'), createdAt: 1 })
+    updateSettings({ defaultMode: 'audio' })
+    expect(listHistory().map((h) => h.id)).toEqual(['n'])
+    expect(getSettings().defaultMode).toBe('audio')
+    const saved = readdirSync(data).filter((f) => f.endsWith('.bak')).sort()
+    expect(saved.map((f) => readFileSync(join(data, f), 'utf8'))).toEqual(['[{"id": "viejo"', '{"defaultMode": '])
+  })
+
+  it('espera a que otro proceso termine de guardar el historial', async () => {
+    const file = join(app.getPath('userData'), 'history.json')
+    const other = JSON.stringify([{ id: 'otro', title: 'Otro', platform: 'Web', mode: 'audio', filePath: join(dir, 'o.mp3'), createdAt: 1 }])
+    // El otro proceso toma el bloqueo y tarda en guardar.
+    const script = `const fs = require('fs'), [file, data] = process.argv.slice(1)
+      fs.writeFileSync(file + '.lock', ''); console.log('listo')
+      setTimeout(() => { fs.writeFileSync(file, data); fs.rmSync(file + '.lock') }, 300)`
+    const child = spawn(process.execPath, ['-e', script, file, other])
+    await new Promise((ready) => child.stdout.once('data', ready))
+    addHistory({ id: 'n', title: 'Nuevo', platform: 'Web', mode: 'audio', filePath: join(dir, 'n.mp3'), createdAt: 2 })
+    expect(listHistory().map((h) => h.id)).toEqual(['n', 'otro'])
+    expect(existsSync(`${file}.lock`)).toBe(false)
+  })
+
+  it('ignora el bloqueo que dejó un proceso cerrado a medias', () => {
+    const lock = join(app.getPath('userData'), 'settings.json.lock')
+    writeFileSync(lock, '')
+    const old = new Date(Date.now() - 60_000)
+    utimesSync(lock, old, old)
+    expect(updateSettings({ defaultMode: 'audio' }).defaultMode).toBe('audio')
+    expect(existsSync(lock)).toBe(false)
   })
 
   it('resuelve ~ en la carpeta de destino', () => {

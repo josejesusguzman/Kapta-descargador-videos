@@ -10,12 +10,13 @@ import { createServer } from './server'
 declare const __APP_VERSION__: string
 
 const queue = new JobQueue()
-let closing = false
+const closing = new AbortController()
 
 /** Al cerrarse Claude se cancelan las descargas: yt-dlp corre en su propio grupo de procesos y seguiría solo. */
 async function shutdown(): Promise<void> {
-  if (closing) return
-  closing = true
+  if (closing.signal.aborted) return
+  // También cierra la actualización del motor, si hay una.
+  closing.abort()
   // Aborta las llamadas en curso: un análisis a medias también tiene su yt-dlp.
   await handle.close().catch(() => undefined)
   // Primero las que esperan: si no, al cancelar una activa empezaría la siguiente.
@@ -36,4 +37,4 @@ removeStaleTempDirs()
 process.stdin.on('end', () => void shutdown())
 process.stdin.on('close', () => void shutdown())
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => void shutdown())
-const handle = serveStdio(() => createServer(queue, __APP_VERSION__), { onerror: (err) => console.error(err) })
+const handle = serveStdio(() => createServer(queue, __APP_VERSION__, closing.signal), { onerror: (err) => console.error(err) })

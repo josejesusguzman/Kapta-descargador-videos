@@ -98,7 +98,8 @@ function waitForJob(queue: JobQueue, job: Job, seconds: number, ctx: ServerConte
   })
 }
 
-export function createServer(queue: JobQueue, version: string): McpServer {
+/** `closing` se aborta al cerrarse el servidor. */
+export function createServer(queue: JobQueue, version: string, closing?: AbortSignal): McpServer {
   const server = new McpServer(
     { name: 'kapta-descargador', title: 'Kapta Descargador', version },
     {
@@ -309,7 +310,8 @@ export function createServer(queue: JobQueue, version: string): McpServer {
       }
       engineUpdating = true
       try {
-        const result = await updateEngine()
+        // Solo la corta el cierre del servidor: si el cliente se cansa de esperar, la actualización termina igual.
+        const result = await updateEngine(closing)
         analyzed.clear()
         return json(result, !result.ok)
       } finally {

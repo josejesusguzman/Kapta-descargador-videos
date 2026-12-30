@@ -103,13 +103,16 @@ try {
 
   if (online) {
     for (const url of ['https://www.youtube.com/watch?v=jNQXAC9IVRw', 'https://vimeo.com/76979871']) {
-      const r = await call(client, 'download_media', { url, mode: 'video', quality: 360, wait_seconds: 40 })
+      const r = await call(client, 'download_media', { url, mode: 'video', quality: 360, wait_seconds: 40 }).catch((err) => ({ text: err.message }))
       console.log(`· ${url}: ${r.status ?? 'error'} ${r.file_path ?? r.error ?? r.text}`)
+      // Lo que siga en curso no debe afectar las pruebas de abajo.
+      if (r.id) await call(client, 'cancel_download', { id: r.id })
     }
     const r = await call(client, 'update_engine').catch((err) => ({ text: err.message }))
     console.log(`· update_engine: ${r.message ?? r.text}`)
   }
 
+  await waitFor('no queda nada en curso', () => engines() === 0)
   const pending = call(client, 'analyze_media', { url: `${base}/mudo` }).catch(() => undefined)
   await waitFor('empieza el análisis', () => engines() > 0)
   await client.close()
