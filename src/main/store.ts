@@ -26,9 +26,10 @@ function retryBusy<T>(fn: () => T): T {
  * que se libera solo si el proceso se cierra a medias. El .lock no se borra: otro proceso podría estar esperándolo.
  */
 function withLock<T>(file: string, fn: () => T): T {
-  const lock = new DatabaseSync(`${file}.lock`, { timeout: 5000 })
+  const lock = new DatabaseSync(`${file}.lock`)
   try {
-    lock.exec('BEGIN EXCLUSIVE')
+    // Con PRAGMA y no con la opción `timeout`, que Node ignora antes de la versión 22.16.
+    lock.exec('PRAGMA busy_timeout = 5000; BEGIN EXCLUSIVE')
     return fn()
   } finally {
     lock.close()

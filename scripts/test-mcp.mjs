@@ -22,7 +22,9 @@ const bin = path.resolve(import.meta.dirname, '..', 'resources', 'bin', `${isMac
 const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'kapta-prueba-')))
 const www = path.join(root, 'www')
 const home = path.join(root, 'home')
-for (const dir of [www, home]) mkdirSync(dir)
+// Temporales propios: los de otro servidor MCP abierto en este equipo no cuentan.
+const tmp = path.join(root, 'tmp')
+for (const dir of [www, home, tmp]) mkdirSync(dir)
 
 const source = ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:d=3', '-f', 'lavfi', '-i', 'sine=d=3']
 execFileSync(path.join(bin, 'ffmpeg'), [...source, '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-c:a', 'aac', '-f', 'dash', 'vp9.mpd'], { cwd: www })
@@ -43,7 +45,7 @@ await new Promise((ready) => site.listen(0, '127.0.0.1', ready))
 const base = `http://127.0.0.1:${site.address().port}`
 
 async function connect() {
-  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), ELECTRON_RUN_AS_NODE: '1' }
+  const env = { ...process.env, HOME: home, TMPDIR: tmp, XDG_CONFIG_HOME: path.join(home, '.config'), ELECTRON_RUN_AS_NODE: '1' }
   const client = new Client({ name: 'prueba', version: '1.0.0' })
   await client.connect(new StdioClientTransport({ command, args: [script], env, stderr: 'inherit' }))
   return client
@@ -65,7 +67,7 @@ async function waitFor(what, check) {
   }
   assert.fail(`No ocurrió: ${what}`)
 }
-const temps = () => readdirSync(os.tmpdir()).filter((f) => f.startsWith('kapta-mcp-'))
+const temps = () => readdirSync(tmp).filter((f) => f.startsWith('kapta-mcp-'))
 const step = (text) => console.log(`✓ ${text}`)
 
 let client
