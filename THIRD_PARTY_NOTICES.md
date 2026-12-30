@@ -18,3 +18,9 @@ Kapta Descargador incluye los siguientes componentes de terceros:
 
 ## React
 - Licencia: MIT — https://github.com/facebook/react
+
+## SDK de MCP para TypeScript (`@modelcontextprotocol/server`)
+- Licencia: Apache-2.0 y MIT — https://github.com/modelcontextprotocol/typescript-sdk
+
+## Zod
+- Licencia: MIT — https://github.com/colinhacks/zod

@@ -1,0 +1,198 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DownloadRequest, MediaInfo } from '@shared/types'
+import { JobQueue } from '../main/queue'
+import { addHistory } from '../main/store'
+import * as engine from '../main/ytdlp'
+import { createServer, resolveOutputDir } from './server'
+
+// Motor simulado: las pruebas no usan la red ni yt-dlp.
+vi.mock('../main/ffmpeg', () => ({
+  probe: async () => ({ vcodec: 'vp9' }),
+  needsRecode: () => true,
+  recodeForEditing: (_f: string, _i: unknown, _p: unknown, signal: AbortSignal) =>
+    new Promise((_res, reject) => signal.addEventListener('abort', () => reject(new Error('Cancelado'))))
+}))
+vi.mock('../main/ytdlp', async (original) => ({
+  ...(await original<typeof engine>()),
+  analyze: vi.fn(),
+  download: vi.fn(),
+  updateEngine: vi.fn()
+}))
+const analyze = vi.mocked(engine.analyze)
+const download = vi.mocked(engine.download)
+
+const URL = 'https://ejemplo.com/v/1'
+const media = (over: Partial<MediaInfo> = {}): MediaInfo => ({
+  url: URL, id: '1', title: 'Mi video', platform: 'Web', duration: 12, qualities: [1080, 720], ...over
+})
+
+let dir: string
+let queue: JobQueue
+let client: Client
+
+async function call(name: string, args: Record<string, unknown> = {}, options?: object) {
+  const r = await client.callTool({ name, arguments: args }, options)
+  const text = (r.content as { text: string }[])[0].text
+  return { isError: !!r.isError, text, data: text.startsWith('{') ? JSON.parse(text) : undefined }
+}
+const lastRequest = (): DownloadRequest => download.mock.lastCall![1]
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'kapta-test-'))
+  // Datos de la app aislados: nunca se tocan los del usuario.
+  for (const name of ['XDG_CONFIG_HOME', 'APPDATA', 'HOME', 'USERPROFILE']) vi.stubEnv(name, dir)
+  analyze.mockReset().mockResolvedValue(media())
+  download.mockReset().mockImplementation(async (id) => {
+    const file = join(dir, `${id}.mp3`)
+    writeFileSync(file, 'audio')
+    return file
+  })
+  queue = new JobQueue()
+  client = new Client({ name: 'pruebas', version: '1.0.0' })
+  const [a, b] = InMemoryTransport.createLinkedPair()
+  await createServer(queue, '1.2.3').connect(b)
+  await client.connect(a)
+})
+
+afterEach(async () => {
+  await client.close()
+  vi.unstubAllEnvs()
+  rmSync(dir, { recursive: true, force: true })
+})
+
+describe('servidor MCP', () => {
+  it('publica las herramientas', async () => {
+    const { tools } = await client.listTools()
+    expect(tools.map((t) => t.name)).toEqual([
+      'analyze_media', 'download_media', 'get_download', 'cancel_download', 'list_downloads', 'update_engine'
+    ])
+    expect(client.getServerVersion()?.version).toBe('1.2.3')
+  })
+
+  it('analiza un link sin devolver la miniatura', async () => {
+    analyze.mockResolvedValue(media({ thumbnail: 'data:image/jpeg;base64,AAAA' }))
+    const r = await call('analyze_media', { url: URL })
+    expect(r.data).toMatchObject({ title: 'Mi video', qualities: ['1080p', '720p'], audio_only: false })
+    expect(r.text).not.toContain('base64')
+  })
+
+  it('devuelve los errores del motor como texto legible', async () => {
+    analyze.mockRejectedValue(new engine.UserError('Este contenido es privado.'))
+    expect(await call('analyze_media', { url: URL })).toMatchObject({ isError: true, text: 'Este contenido es privado.' })
+  })
+
+  it('descarga, devuelve la ruta y la deja en el historial', async () => {
+    const r = await call('download_media', { url: URL, mode: 'audio', audio_format: 'mp3', output_dir: dir })
+    expect(r).toMatchObject({ isError: false, data: { status: 'done', mode: 'audio', audio_format: 'mp3', size_bytes: 5 } })
+    expect(lastRequest()).toMatchObject({ outputDir: resolve(dir), quality: 0 })
+    const list = await call('list_downloads', { query: 'MI VIDEO' })
+    expect(list.data.library).toMatchObject([{ title: 'Mi video', file_path: r.data.file_path }])
+    expect((await call('list_downloads', { query: 'otro' })).data).toMatchObject({ jobs: [], library: [] })
+  })
+
+  it('usa una calidad que exista y no analiza dos veces el mismo link', async () => {
+    await call('analyze_media', { url: URL })
+    const r = await call('download_media', { url: URL, mode: 'video', quality: 2160, editor_compatible: false })
+    expect(r.data.quality).toBe('1080p')
+    expect(analyze).toHaveBeenCalledTimes(1)
+  })
+
+  it('baja el audio, y lo avisa, si el link no tiene video', async () => {
+    analyze.mockResolvedValue(media({ qualities: [] }))
+    const r = await call('download_media', { url: URL, mode: 'video' })
+    expect(r.data).toMatchObject({ mode: 'audio', note: expect.stringContaining('solo el audio') })
+  })
+
+  it('responde con el progreso si tarda, no duplica la descarga y se puede cancelar', async () => {
+    download.mockImplementation((_id, _req, _dir, _cookies, cb, signal) => {
+      cb.onProgress(40, 'Descargando')
+      return new Promise((_res, reject) => signal.addEventListener('abort', () => reject(new engine.UserError('Cancelado'))))
+    })
+    const args = { url: URL, mode: 'audio', wait_seconds: 0 }
+    const first = await call('download_media', args)
+    expect(first.data).toMatchObject({ status: 'downloading' })
+    expect(first.data.next_step).toContain(first.data.id)
+    expect((await call('download_media', args)).data.id).toBe(first.data.id)
+    expect(queue.list()).toHaveLength(1)
+    expect(await call('update_engine')).toMatchObject({ isError: true })
+
+    expect((await call('cancel_download', { id: first.data.id })).data.status).toBe('canceled')
+    expect((await call('get_download', { id: first.data.id })).data.next_step).toBeUndefined()
+  })
+
+  it('avisa del progreso con un contador que siempre sube', async () => {
+    download.mockImplementation(async (id, _req, _dir, _cookies, cb) => {
+      cb.onStage('Uniendo video y audio')
+      await new Promise((r) => setTimeout(r, 150))
+      cb.onProgress(5, 'Descargando')
+      const file = join(dir, `${id}.mp3`)
+      writeFileSync(file, 'audio')
+      return file
+    })
+    const seen: { progress: number; message?: string }[] = []
+    await call('download_media', { url: URL, mode: 'audio' }, { onprogress: (p: (typeof seen)[number]) => seen.push(p) })
+    expect(seen.map((p) => p.progress)).toEqual(seen.map((_, i) => i + 1))
+    expect(seen.at(-1)?.message).toBe('Descargando (5 %)')
+  })
+
+  it('marca como error una descarga fallida', async () => {
+    download.mockRejectedValue(new engine.UserError('No hay espacio suficiente en el disco.'))
+    const r = await call('download_media', { url: URL, mode: 'audio' })
+    expect(r).toMatchObject({ isError: true, data: { status: 'error', error: 'No hay espacio suficiente en el disco.' } })
+  })
+
+  it('rechaza ids desconocidos y carpetas relativas', async () => {
+    expect((await call('get_download', { id: 'x' })).isError).toBe(true)
+    expect((await call('download_media', { url: URL, output_dir: 'relativa' })).text).toContain('ruta absoluta')
+    expect(download).not.toHaveBeenCalled()
+  })
+
+  it('al cancelar la optimización borra lo que bajó, pero no un archivo que ya existía', async () => {
+    const file = join(dir, 'video.mp4')
+    const cancelWhileRecoding = async () => {
+      const { data } = await call('download_media', { url: URL, mode: 'video', editor_compatible: true, wait_seconds: 0 })
+      await vi.waitFor(() => expect(queue.get(data.id)?.stage).toBe('Optimizando para edición'))
+      expect((await call('cancel_download', { id: data.id })).data.status).toBe('canceled')
+    }
+    writeFileSync(file, 'anterior')
+    await new Promise((r) => setTimeout(r, 50))
+    download.mockImplementation(async () => file)
+    await cancelWhileRecoding()
+    expect(existsSync(file)).toBe(true)
+
+    download.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 50))
+      writeFileSync(file, 'nuevo')
+      return file
+    })
+    await cancelWhileRecoding()
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('no ignora en silencio otro valor de editor_compatible', async () => {
+    const args = { url: URL, mode: 'video', wait_seconds: 0 }
+    const first = await call('download_media', { ...args, editor_compatible: true })
+    const second = await call('download_media', { ...args, editor_compatible: false })
+    expect(second).toMatchObject({ isError: true, text: expect.stringContaining(first.data.id) })
+    await call('cancel_download', { id: first.data.id })
+  })
+
+  it('no pisa el historial si existe pero no se puede leer', () => {
+    // Un directorio en su lugar da EISDIR: existe, pero la lectura falla.
+    const base = process.platform === 'darwin' ? join(dir, 'Library', 'Application Support') : dir
+    mkdirSync(join(base, 'Kapta Descargador', 'history.json'), { recursive: true })
+    expect(() =>
+      addHistory({ id: '1', title: 't', platform: 'Web', mode: 'audio', filePath: '/x', createdAt: 0 })
+    ).toThrow(/EISDIR|EPERM|EACCES/)
+  })
+
+  it('resuelve ~ en la carpeta de destino', () => {
+    expect(resolveOutputDir('~/Videos')).toBe(join(homedir(), 'Videos'))
+    expect(resolveOutputDir('~')).toBe(resolve(homedir()))
+    expect(() => resolveOutputDir('~otro/x')).toThrow()
+  })
+})

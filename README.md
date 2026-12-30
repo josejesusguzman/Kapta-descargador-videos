@@ -196,6 +196,88 @@ npm run dev              # abre la app en modo desarrollo
 
 Para generar tu propio instalador usa `npm run build:win`, `npm run build:mac` (solo en una Mac) o `npm run build:linux` (solo en Linux); el resultado queda en `dist/`. Ver [Desarrollo](#desarrollo).
 
+## Usar con Claude (MCP)
+
+La app incluye un servidor [MCP](https://modelcontextprotocol.io) para que Claude descargue por ti: *"baja el audio de este link en WAV"* o *"descarga estos tres videos en 1080p a mi carpeta del proyecto"*. Corre en tu equipo con el mismo motor, ajustes e historial de la app, y no necesita Node ni tener la ventana abierta. Lo que baja aparece también en la **Biblioteca** (en Windows, según cómo esté instalado Claude Desktop, puede que el sistema aísle sus datos y no aparezca ahí; el archivo sí queda en tu carpeta de descargas).
+
+Funciona con **Claude Desktop** y **Claude Code**, que pueden lanzar programas en tu equipo; no con claude.ai en el navegador. Necesitas una versión de la app que ya traiga el servidor.
+
+### Claude Desktop
+
+1. Abre **Configuración → Desarrollador → Editar configuración**. Se muestra el archivo `claude_desktop_config.json`.
+2. Agrega `kapta-descargador` dentro de `mcpServers`, con las rutas de tu sistema, y guarda. Si ya tienes otros servidores, consérvalos.
+
+   **macOS**
+   ```json
+   {
+     "mcpServers": {
+       "kapta-descargador": {
+         "command": "/Applications/Kapta Descargador.app/Contents/MacOS/Kapta Descargador",
+         "args": ["/Applications/Kapta Descargador.app/Contents/Resources/app.asar/out/mcp/index.js"],
+         "env": { "ELECTRON_RUN_AS_NODE": "1" }
+       }
+     }
+   }
+   ```
+
+   **Windows** (cambia `TU_USUARIO`; si elegiste otra carpeta al instalar, usa esa)
+   ```json
+   {
+     "mcpServers": {
+       "kapta-descargador": {
+         "command": "C:\\Users\\TU_USUARIO\\AppData\\Local\\Programs\\Kapta Descargador\\Kapta Descargador.exe",
+         "args": ["C:\\Users\\TU_USUARIO\\AppData\\Local\\Programs\\Kapta Descargador\\resources\\app.asar\\out\\mcp\\index.js"],
+         "env": { "ELECTRON_RUN_AS_NODE": "1" }
+       }
+     }
+   }
+   ```
+3. Cierra Claude por completo y vuelve a abrirlo.
+
+`ELECTRON_RUN_AS_NODE` es obligatorio: sin esa variable se abre la ventana de la app en lugar del servidor.
+
+### Claude Code
+
+macOS:
+
+```bash
+claude mcp add kapta-descargador --scope user -e ELECTRON_RUN_AS_NODE=1 -- "/Applications/Kapta Descargador.app/Contents/MacOS/Kapta Descargador" "/Applications/Kapta Descargador.app/Contents/Resources/app.asar/out/mcp/index.js"
+```
+
+Linux (.deb o .rpm):
+
+```bash
+claude mcp add kapta-descargador --scope user -e ELECTRON_RUN_AS_NODE=1 -- "/opt/Kapta Descargador/kapta-descargador" "/opt/Kapta Descargador/resources/app.asar/out/mcp/index.js"
+```
+
+Windows (PowerShell):
+
+```powershell
+$kapta = "$env:LOCALAPPDATA\Programs\Kapta Descargador"
+claude mcp add kapta-descargador --scope user -e ELECTRON_RUN_AS_NODE=1 "--" "$kapta\Kapta Descargador.exe" "$kapta\resources\app.asar\out\mcp\index.js"
+```
+
+**AppImage:** se monta en una ruta distinta cada vez, así que primero extráela con `./Linux-Kapta-Descargador-*.AppImage --appimage-extract` y usa la carpeta `squashfs-root` en lugar de `/opt/Kapta Descargador`. Al actualizar la app, vuelve a extraerla.
+
+**Desde el código fuente** (Node.js 22), después de `npm install`, `npm run fetch-binaries` y `npm run build:mcp`:
+
+```bash
+claude mcp add kapta-descargador --scope user -- node "$PWD/out/mcp/index.js"
+```
+
+### Herramientas
+
+| Herramienta | Qué hace |
+|---|---|
+| `analyze_media` | Título, autor, duración y calidades de un link, sin descargarlo |
+| `download_media` | Descarga video (MP4) o audio (MP3, M4A, WAV). Lo que no se indique sale de los *Ajustes* de la app |
+| `get_download` | Progreso o resultado de una descarga que sigue en curso |
+| `cancel_download` | Cancela una descarga y borra sus archivos incompletos |
+| `list_downloads` | Descargas de la sesión y archivos de la Biblioteca |
+| `update_engine` | Actualiza yt-dlp cuando una plataforma cambia algo |
+
+Las descargas en curso se cancelan al cerrar Claude. Si en *Ajustes* activaste las cookies del navegador, el servidor también las usa.
+
 ## Cómo funciona
 
 - **Electron + React** (electron-vite, Tailwind 4, TypeScript).
@@ -225,7 +307,8 @@ Otros comandos:
 
 | Comando | Qué hace |
 |---|---|
-| `npm test` | Pruebas unitarias (parser de progreso, argumentos de yt-dlp, errores) |
+| `npm test` | Pruebas unitarias (parser de progreso, argumentos de yt-dlp, errores, servidor MCP) |
+| `npm run build:mcp` | Compila solo el servidor MCP → `out/mcp/index.js` |
 | `npm run typecheck` | TypeScript en main/preload y renderer |
 | `npm run icons` | Regenera `build/icon.ico`, `build/icon.png` (macOS) y los PNG de `resources/icons` (incluido el ícono de la barra de menú de macOS) |
 | `npm run build:win` | Instalador x64 → `dist/Windows-Kapta-Descargador-Setup-<versión>-x64.exe` |
@@ -294,6 +377,7 @@ El código de Kapta Descargador se distribuye bajo la licencia MIT (ver `LICENSE
 
 ```
 src/main/        proceso principal: yt-dlp, FFmpeg, cola, historial, IPC
+src/mcp/         servidor MCP para Claude (reutiliza src/main sin Electron)
 src/preload/     API segura expuesta al renderer (window.api)
 src/renderer/    interfaz React
 src/shared/      tipos compartidos
