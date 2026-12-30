@@ -110,6 +110,9 @@ try {
     }
     const r = await call(client, 'update_engine').catch((err) => ({ text: err.message }))
     console.log(`· update_engine: ${r.message ?? r.text}`)
+    // Si se agotó la espera, la actualización sigue hasta cerrar el servidor: las pruebas de abajo usan uno nuevo.
+    await client.close()
+    client = await connect()
   }
 
   await waitFor('no queda nada en curso', () => engines() === 0)
