@@ -202,6 +202,8 @@ La app incluye un servidor [MCP](https://modelcontextprotocol.io) para que Claud
 
 Funciona con **Claude Desktop** y **Claude Code**, que pueden lanzar programas en tu equipo; no con claude.ai en el navegador. Necesitas una versión de la app que ya traiga el servidor.
 
+> **Antes de conectarla en macOS:** copia la app a Aplicaciones y ábrela una vez, permitiéndola en *Privacidad y seguridad* (pasos 2 a 6 de [macOS](#macos)). Mientras siga bloqueada, es probable que Claude no pueda iniciar el servidor. Repítelo si macOS vuelve a bloquearla al actualizarla.
+
 ### Claude Desktop
 
 1. Abre **Configuración → Desarrollador → Editar configuración**. Se muestra el archivo `claude_desktop_config.json`.
