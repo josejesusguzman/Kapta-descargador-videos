@@ -119,11 +119,18 @@ export function migrateFromOldName(): void {
     const dir = app.getPath('userData')
     const old = join(app.getPath('appData'), 'Descargador')
     const files = ['settings.json', 'history.json']
-    if (old === dir || files.some((f) => existsSync(join(dir, f))) || !files.some((f) => existsSync(join(old, f)))) return
+    const isNew = (): boolean => !files.some((f) => existsSync(join(dir, f)))
+    if (old === dir || !isNew() || !files.some((f) => existsSync(join(old, f)))) return
     mkdirSync(dir, { recursive: true })
-    for (const name of [...files, 'thumbs']) {
-      if (existsSync(join(old, name))) cpSync(join(old, name), join(dir, name), { recursive: true })
-    }
+    withLock(settingsFile(), () =>
+      withLock(historyFile(), () => {
+        // La app y el servidor MCP pueden arrancar a la vez: quizá el otro ya copió y guardó algo encima.
+        if (!isNew()) return
+        for (const name of [...files, 'thumbs']) {
+          if (existsSync(join(old, name))) cpSync(join(old, name), join(dir, name), { recursive: true })
+        }
+      })
+    )
   } catch {
     // Sin migración la app arranca igual, con ajustes nuevos.
   }

@@ -6,7 +6,7 @@ import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DownloadRequest, MediaInfo } from '@shared/types'
 import { JobQueue } from '../main/queue'
-import { addHistory, getSettings, listHistory, updateSettings } from '../main/store'
+import { addHistory, getSettings, listHistory, migrateFromOldName, updateSettings } from '../main/store'
 import { app } from './electron'
 import * as engine from '../main/ytdlp'
 import { createServer, resolveOutputDir } from './server'
@@ -219,6 +219,26 @@ describe('servidor MCP', () => {
     await lockElsewhere(file, 'setTimeout(() => { fs.writeFileSync(file, data); lock.close() }, 300)', other)
     addHistory({ id: 'n', title: 'Nuevo', platform: 'Web', mode: 'audio', filePath: join(dir, 'n.mp3'), createdAt: 2 })
     expect(listHistory().map((h) => h.id)).toEqual(['n', 'otro'])
+  })
+
+  it('la migración no pisa lo que otro proceso migró y guardó mientras tanto', async () => {
+    const data = app.getPath('userData')
+    const old = join(app.getPath('appData'), 'Descargador')
+    const entry = (id: string) => ({ id, title: id, platform: 'Web', mode: 'audio', filePath: join(dir, id), createdAt: 1 })
+    mkdirSync(old, { recursive: true })
+    writeFileSync(join(old, 'history.json'), JSON.stringify([entry('viejo')]))
+    const migrated = JSON.stringify([entry('nuevo'), entry('viejo')])
+    await lockElsewhere(join(data, 'history.json'), 'setTimeout(() => { fs.writeFileSync(file, data); lock.close() }, 300)', migrated)
+    migrateFromOldName()
+    expect(listHistory().map((h) => h.id)).toEqual(['nuevo', 'viejo'])
+  })
+
+  it('migra los datos de la carpeta con el nombre anterior', () => {
+    const old = join(app.getPath('appData'), 'Descargador')
+    mkdirSync(old, { recursive: true })
+    writeFileSync(join(old, 'settings.json'), '{"defaultMode": "audio"}')
+    migrateFromOldName()
+    expect(getSettings().defaultMode).toBe('audio')
   })
 
   it('el bloqueo se libera solo si el otro proceso se cierra a la fuerza', async () => {

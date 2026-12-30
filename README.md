@@ -184,7 +184,7 @@ Después, pega el link del video (botón **Pegar** o Ctrl/⌘ + V), elige video 
 
 ### Desde el código fuente
 
-Para desarrolladores o para equipos sin instalador. Necesitas [Git](https://git-scm.com/) y [Node.js 22](https://nodejs.org/).
+Para desarrolladores o para equipos sin instalador. Necesitas [Git](https://git-scm.com/) y [Node.js 22.13 o más nuevo](https://nodejs.org/).
 
 ```bash
 git clone https://github.com/josejesusguzman/Kapta-descargador-videos.git
@@ -261,7 +261,7 @@ claude mcp add kapta-descargador --scope user -e ELECTRON_RUN_AS_NODE=1 "--" "$k
 
 **AppImage:** se monta en una ruta distinta cada vez, así que primero extráela con `./Linux-Kapta-Descargador-*.AppImage --appimage-extract` y usa la carpeta `squashfs-root` en lugar de `/opt/Kapta Descargador`. Al actualizar la app, vuelve a extraerla.
 
-**Desde el código fuente** (Node.js 22), después de `npm install`, `npm run fetch-binaries` y `npm run build:mcp`:
+**Desde el código fuente** (Node.js 22.13 o más nuevo), después de `npm install`, `npm run fetch-binaries` y `npm run build:mcp`:
 
 ```bash
 claude mcp add kapta-descargador --scope user -- node "$PWD/out/mcp/index.js"
