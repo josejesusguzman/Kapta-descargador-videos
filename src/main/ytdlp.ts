@@ -213,11 +213,15 @@ export async function download(
   }
 }
 
-/** `yt-dlp -U` sobre la copia en userData. */
-export async function updateEngine(): Promise<{ ok: boolean; message: string; version?: string }> {
-  const { code, stdout, stderr } = await run(['-U'], { keepStdout: true })
+/**
+ * `yt-dlp -U` sobre la copia en userData. Cancelarlo es seguro: yt-dlp baja a otro archivo y luego lo renombra, y si
+ * faltara el ejecutable, ensureEngine vuelve a copiar el incluido.
+ */
+export async function updateEngine(signal?: AbortSignal): Promise<{ ok: boolean; message: string; version?: string }> {
+  const { code, stdout, stderr } = await run(['-U'], { keepStdout: true, signal })
+  if (signal?.aborted) throw new UserError('Cancelado')
   const out = `${stdout}\n${stderr}`
-  const version = await currentVersion()
+  const version = await currentVersion(signal)
   if (version) setEngineVersion(version)
   if (code !== 0) {
     return { ok: false, message: 'No se pudo actualizar el motor. Revisa tu conexión e inténtalo de nuevo.', version }
@@ -226,8 +230,8 @@ export async function updateEngine(): Promise<{ ok: boolean; message: string; ve
   return { ok: true, message: `Motor actualizado a la versión ${version ?? 'más reciente'}.`, version }
 }
 
-async function currentVersion(): Promise<string | undefined> {
-  const { code, stdout } = await run(['--version'], { keepStdout: true })
+async function currentVersion(signal?: AbortSignal): Promise<string | undefined> {
+  const { code, stdout } = await run(['--version'], { keepStdout: true, signal })
   const v = stdout.trim()
   return code === 0 && v ? v : undefined
 }

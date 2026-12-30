@@ -42,6 +42,23 @@ jobs:
           # agregar los secrets CSC_LINK, CSC_KEY_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD y
           # APPLE_TEAM_ID, pasarlos aquí y quitar esta variable.
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          # En un PR, electron-builder no firma salvo que se le pida, y los releases salen de los PR: sin esto la app
+          # queda con la firma rota y macOS la rechaza por dañada. Aquí no hay secrets que un fork pueda usar.
+          CSC_FOR_PULL_REQUEST: 'true'
+      - name: Comprobar la firma
+        run: |
+          for app in dist/mac-arm64 dist/mac; do
+            codesign --verify --deep --strict --verbose=1 "$app/Kapta Descargador.app"
+          done
+      # Instala el DMG como un usuario y prueba el servidor MCP con las rutas del README.
+      - name: Probar el servidor MCP desde el DMG
+        timeout-minutes: 10
+        run: |
+          hdiutil attach dist/*-arm64.dmg -nobrowse -quiet -mountpoint /tmp/kapta-dmg
+          cp -R "/tmp/kapta-dmg/Kapta Descargador.app" /Applications/
+          hdiutil detach /tmp/kapta-dmg -quiet
+          app="/Applications/Kapta Descargador.app/Contents"
+          node scripts/test-mcp.mjs "$app/MacOS/Kapta Descargador" "$app/Resources/app.asar/out/mcp/index.js" --online
       # Un artefacto por arquitectura: arm64 = Apple Silicon (M1 en adelante), x64 = Intel.
       - uses: actions/upload-artifact@v4
         with:
