@@ -310,6 +310,7 @@ Otros comandos:
 | `npm test` | Pruebas unitarias (parser de progreso, argumentos de yt-dlp, errores, servidor MCP) |
 | `npm run build:mcp` | Compila solo el servidor MCP → `out/mcp/index.js` |
 | `npm run typecheck` | TypeScript en main/preload y renderer |
+| `node scripts/test-mcp.mjs <ejecutable> <index.js>` | Prueba real del servidor MCP (macOS y Linux), con un servidor web local |
 | `npm run icons` | Regenera `build/icon.ico`, `build/icon.png` (macOS) y los PNG de `resources/icons` (incluido el ícono de la barra de menú de macOS) |
 | `npm run build:win` | Instalador x64 → `dist/Windows-Kapta-Descargador-Setup-<versión>-x64.exe` |
 | `npm run build:win:arm64` | Instalador para Windows en ARM |
