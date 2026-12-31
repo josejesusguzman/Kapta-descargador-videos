@@ -7,6 +7,7 @@ import com.kapta.descargador.core.DownloadRequest
 import com.kapta.descargador.core.Job
 import com.kapta.descargador.core.UserError
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -28,6 +29,7 @@ class JobQueue(private val ctx: Context, private val store: Store, private val c
     private val controls = HashMap<String, Control>()
     private val lastEmit = HashMap<String, Long>()
     private val listeners = CopyOnWriteArrayList<Listener>()
+    private val saveLocks = ConcurrentHashMap<String, Any>()
 
     fun addListener(l: Listener) = listeners.add(l)
     fun removeListener(l: Listener) = listeners.remove(l)
@@ -110,8 +112,11 @@ class JobQueue(private val ctx: Context, private val store: Store, private val c
             if (isCanceled()) throw CanceledError()
 
             patch(job, true) { status = "processing"; stage = "Guardando en la galería"; percent = 100.0; speed = null; eta = null }
-            val saved = Gallery.save(ctx, file, req.mode == "audio", isCanceled)
-            store.addHistory(job.id, req.title, req.platform, req.mode, saved, req.thumbnail)
+            // Dos descargas al mismo archivo se guardan una tras otra: el historial debe apuntar a la que queda.
+            val saved = synchronized(saveLocks.getOrPut("${req.mode}/${file.name}") { Any() }) {
+                Gallery.save(ctx, file, req.mode == "audio", isCanceled)
+                    .also { store.addHistory(job.id, req.title, req.platform, req.mode, it, req.thumbnail) }
+            }
             patch(job, true) { status = "done"; stage = "Listo"; percent = 100.0; filePath = saved.path; speed = null; eta = null }
             listeners.forEach { it.onHistory() }
             listeners.forEach { it.onDone(job.copy()) }
