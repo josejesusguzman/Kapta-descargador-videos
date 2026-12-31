@@ -157,7 +157,7 @@ describe('servidor MCP', () => {
   it('al cancelar la optimización borra lo que bajó, pero no un archivo que ya existía', async () => {
     const file = join(dir, 'video.mp4')
     const cancelWhileRecoding = async () => {
-      const { data } = await call('download_media', { url: URL, mode: 'video', editor_compatible: true, wait_seconds: 0 })
+      const { data } = await call('download_media', { url: URL, mode: 'video', editor_compatible: true, output_dir: dir, wait_seconds: 0 })
       await vi.waitFor(() => expect(queue.get(data.id)?.stage).toBe('Optimizando para edición'))
       expect((await call('cancel_download', { id: data.id })).data.status).toBe('canceled')
     }
@@ -167,6 +167,7 @@ describe('servidor MCP', () => {
     await cancelWhileRecoding()
     expect(existsSync(file)).toBe(true)
 
+    rmSync(file)
     download.mockImplementation(async () => {
       await new Promise((r) => setTimeout(r, 50))
       writeFileSync(file, 'nuevo')
@@ -184,16 +185,21 @@ describe('servidor MCP', () => {
         writeFileSync(mp4, 'h264')
         return mp4
       })
-      const { data } = await call('download_media', { url: URL, mode: 'video', editor_compatible: true })
+      const { data } = await call('download_media', { url: URL, mode: 'video', editor_compatible: true, output_dir: dir })
       expect(data).toMatchObject({ status: 'done', file_path: mp4 })
       expect(listHistory()[0].filePath).toBe(mp4)
     }
     writeFileSync(webm, 'anterior')
     await new Promise((r) => setTimeout(r, 50))
-    download.mockImplementation(async () => webm)
+    // Otro programa toca sus metadatos (cambia ctime) durante la descarga: sigue siendo del usuario.
+    download.mockImplementation(async () => {
+      chmodSync(webm, 0o600)
+      return webm
+    })
     await recode()
     expect(existsSync(webm)).toBe(true)
 
+    rmSync(webm)
     download.mockImplementation(async () => {
       await new Promise((r) => setTimeout(r, 50))
       writeFileSync(webm, 'nuevo')

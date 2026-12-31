@@ -35,6 +35,15 @@ it('un WebM se optimiza a un MP4 y conserva el original', async () => {
   expect(existsSync(webm)).toBe(true)
 })
 
+it('no pisa otro MP4 que ya estaba en la carpeta', async () => {
+  const webm = join(dir, 'video.webm')
+  writeFileSync(webm, 'vp9')
+  writeFileSync(join(dir, 'video.mp4'), 'del usuario')
+  expect(await recode(webm)).toBe(join(dir, 'video (2).mp4'))
+  expect(await recode(webm)).toBe(join(dir, 'video (3).mp4'))
+  expect(readFileSync(join(dir, 'video.mp4'), 'utf8')).toBe('del usuario')
+})
+
 it('un MP4 se reemplaza en el mismo lugar, sin dejar temporales', async () => {
   const mp4 = join(dir, 'video.mp4')
   writeFileSync(mp4, 'av1')

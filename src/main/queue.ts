@@ -1,7 +1,8 @@
 // Cola de descargas: hasta 2 en paralelo, con cancelar, reintentar y post-proceso para edición.
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { rmSync, statSync } from 'node:fs'
+import { readdirSync, rmSync, statSync } from 'node:fs'
+import { basename } from 'node:path'
 import type { DownloadRequest, Job } from '@shared/types'
 import { needsRecode, probe, recodeForEditing } from './ffmpeg'
 import { addHistory, fileSize, getSettings } from './store'
@@ -15,6 +16,15 @@ function createdSince(file: string, time: number): boolean {
     return statSync(file).ctimeMs >= time
   } catch {
     return false
+  }
+}
+
+/** Nombres que ya hay en la carpeta (vacío si aún no existe). */
+function namesIn(dir: string): Set<string> {
+  try {
+    return new Set(readdirSync(dir))
+  } catch {
+    return new Set()
   }
 }
 
@@ -90,13 +100,17 @@ export class JobQueue extends EventEmitter<{ update: [Job]; done: [Job]; failed:
     const settings = getSettings()
     let filePath: string | undefined
     const startedAt = Date.now()
+    const outputDir = job.request.outputDir || settings.outputDir
+    // yt-dlp reutiliza sin tocarlo un archivo que ya estaba: ese es del usuario y nunca se borra.
+    const before = namesIn(outputDir)
+    let isOurs = false
     this.patch(job, { status: 'downloading', stage: 'Preparando', percent: 0 }, true)
 
     try {
       filePath = await download(
         job.id,
         job.request,
-        job.request.outputDir || settings.outputDir,
+        outputDir,
         settings.cookiesBrowser,
         {
           onProgress: (percent, stage, speed, eta) => this.patch(job, { percent, stage, speed, eta }),
@@ -104,6 +118,7 @@ export class JobQueue extends EventEmitter<{ update: [Job]; done: [Job]; failed:
         },
         signal
       )
+      isOurs = !before.has(basename(filePath)) && createdSince(filePath, startedAt)
 
       if (job.request.mode === 'video' && job.request.editorCompatible) {
         const info = await probe(filePath)
@@ -112,7 +127,7 @@ export class JobQueue extends EventEmitter<{ update: [Job]; done: [Job]; failed:
           const original = filePath
           filePath = await recodeForEditing(original, info, (percent) => this.patch(job, { percent }), signal)
           // El original en otro formato (p. ej. .webm) sobra, salvo que ya estuviera de una descarga anterior.
-          if (filePath !== original && createdSince(original, startedAt)) {
+          if (filePath !== original && isOurs) {
             try {
               rmSync(original, { force: true })
             } catch (err) {
@@ -147,7 +162,7 @@ export class JobQueue extends EventEmitter<{ update: [Job]; done: [Job]; failed:
       if (signal.aborted) {
         // Si se canceló durante la optimización, no dejar el archivo sin optimizar. Si ya estaba de una descarga
         // anterior (yt-dlp lo reutiliza sin tocarlo), es del usuario y se conserva.
-        if (filePath && createdSince(filePath, startedAt)) rmSync(filePath, { force: true })
+        if (filePath && isOurs) rmSync(filePath, { force: true })
         this.patch(job, { status: 'canceled', stage: 'Cancelado', speed: undefined, eta: undefined }, true)
       } else {
         const message = err instanceof UserError ? err.message : `Error inesperado: ${(err as Error).message}`
