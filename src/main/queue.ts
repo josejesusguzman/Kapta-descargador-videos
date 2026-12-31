@@ -109,7 +109,17 @@ export class JobQueue extends EventEmitter<{ update: [Job]; done: [Job]; failed:
         const info = await probe(filePath)
         if (needsRecode(info.vcodec)) {
           this.patch(job, { status: 'processing', stage: 'Optimizando para edición', percent: 0, speed: undefined, eta: undefined }, true)
-          await recodeForEditing(filePath, info, (percent) => this.patch(job, { percent }), signal)
+          const original = filePath
+          filePath = await recodeForEditing(original, info, (percent) => this.patch(job, { percent }), signal)
+          // El original en otro formato (p. ej. .webm) sobra, salvo que ya estuviera de una descarga anterior.
+          if (filePath !== original && createdSince(original, startedAt)) {
+            try {
+              rmSync(original, { force: true })
+            } catch (err) {
+              // El MP4 ya está listo: no poder borrar el original (abierto en otro programa) no es un error.
+              console.error('No se pudo borrar el original:', err)
+            }
+          }
         }
       }
 

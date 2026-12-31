@@ -8,6 +8,7 @@ import type { DownloadRequest, MediaInfo } from '@shared/types'
 import { JobQueue } from '../main/queue'
 import { addHistory, getSettings, listHistory, migrateFromOldName, updateSettings } from '../main/store'
 import { app } from './electron'
+import { recodeForEditing } from '../main/ffmpeg'
 import * as engine from '../main/ytdlp'
 import { createServer, resolveOutputDir } from './server'
 
@@ -15,8 +16,8 @@ import { createServer, resolveOutputDir } from './server'
 vi.mock('../main/ffmpeg', () => ({
   probe: async () => ({ vcodec: 'vp9' }),
   needsRecode: () => true,
-  recodeForEditing: (_f: string, _i: unknown, _p: unknown, signal: AbortSignal) =>
-    new Promise((_res, reject) => signal.addEventListener('abort', () => reject(new Error('Cancelado'))))
+  recodeForEditing: vi.fn((_f: string, _i: unknown, _p: unknown, signal: AbortSignal) =>
+    new Promise<string>((_res, reject) => signal.addEventListener('abort', () => reject(new Error('Cancelado')))))
 }))
 vi.mock('../main/ytdlp', async (original) => ({
   ...(await original<typeof engine>()),
@@ -173,6 +174,33 @@ describe('servidor MCP', () => {
     })
     await cancelWhileRecoding()
     expect(existsSync(file)).toBe(false)
+  })
+
+  it('al optimizar un WebM entrega el MP4 y borra el original solo si lo bajó esa descarga', async () => {
+    const webm = join(dir, 'video.webm')
+    const mp4 = join(dir, 'video.mp4')
+    const recode = async () => {
+      vi.mocked(recodeForEditing).mockImplementationOnce(async () => {
+        writeFileSync(mp4, 'h264')
+        return mp4
+      })
+      const { data } = await call('download_media', { url: URL, mode: 'video', editor_compatible: true })
+      expect(data).toMatchObject({ status: 'done', file_path: mp4 })
+      expect(listHistory()[0].filePath).toBe(mp4)
+    }
+    writeFileSync(webm, 'anterior')
+    await new Promise((r) => setTimeout(r, 50))
+    download.mockImplementation(async () => webm)
+    await recode()
+    expect(existsSync(webm)).toBe(true)
+
+    download.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 50))
+      writeFileSync(webm, 'nuevo')
+      return webm
+    })
+    await recode()
+    expect(existsSync(webm)).toBe(false)
   })
 
   it('no ignora en silencio otro valor de editor_compatible', async () => {

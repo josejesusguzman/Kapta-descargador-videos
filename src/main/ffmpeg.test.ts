@@ -1,0 +1,44 @@
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { recodeForEditing } from './ffmpeg'
+
+// FFmpeg simulado: escribe la salida (último argumento) y falla si es WebM, que no admite H.264.
+vi.mock('node:child_process', () => ({
+  execFile: (_f: string, _a: string[], _o: unknown, cb: (err: null) => void) => cb(null),
+  spawn: (_f: string, args: string[]) => {
+    const output = args[args.length - 1]
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: { resume: () => undefined } })
+    setImmediate(() => {
+      const ok = !output.endsWith('.webm')
+      if (ok) writeFileSync(output, 'h264')
+      child.emit('close', ok ? 0 : 1)
+    })
+    return child
+  }
+}))
+
+let dir: string
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'kapta-ffmpeg-')) })
+afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+const recode = (file: string): Promise<string> => recodeForEditing(file, { height: 720 }, () => undefined, new AbortController().signal)
+
+it('un WebM se optimiza a un MP4 y conserva el original', async () => {
+  const webm = join(dir, 'Mi v1.5 [id] 720p.webm')
+  writeFileSync(webm, 'vp9')
+  const out = await recode(webm)
+  expect(out).toBe(join(dir, 'Mi v1.5 [id] 720p.mp4'))
+  expect(readFileSync(out, 'utf8')).toBe('h264')
+  expect(existsSync(webm)).toBe(true)
+})
+
+it('un MP4 se reemplaza en el mismo lugar, sin dejar temporales', async () => {
+  const mp4 = join(dir, 'video.mp4')
+  writeFileSync(mp4, 'av1')
+  expect(await recode(mp4)).toBe(mp4)
+  expect(readFileSync(mp4, 'utf8')).toBe('h264')
+  expect(readdirSync(dir)).toEqual(['video.mp4'])
+})
