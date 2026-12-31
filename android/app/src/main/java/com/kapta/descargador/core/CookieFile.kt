@@ -28,7 +28,7 @@ object CookieFile {
     fun build(lines: List<String>): String =
         (listOf(HEADER, "") + lines.distinctBy { it.split('\t').let { f -> f[0] + "\t" + f[5] } }).joinToString("\n") + "\n"
 
-    /** true si el texto parece un cookies.txt válido (para importar uno a mano). */
+    /** true si el texto parece un cookies.txt válido (para importar uno a mano). "#HttpOnly_" no es un comentario: yt-dlp lee esas líneas. */
     fun looksValid(text: String): Boolean =
-        text.lineSequence().any { line -> !line.startsWith("#") && line.split('\t').size == 7 }
+        text.lineSequence().map { it.removePrefix("#HttpOnly_") }.any { line -> !line.startsWith("#") && line.split('\t').size == 7 }
 }

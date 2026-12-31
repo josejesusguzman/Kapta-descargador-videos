@@ -5,6 +5,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.util.Log
 import com.kapta.descargador.core.Job
 
 class KaptaApp : Application() {
@@ -57,7 +58,9 @@ class KaptaApp : Application() {
         if (!s.optBoolean("autoUpdateEngine", true) || System.currentTimeMillis() - s.optLong("lastEngineCheck") < WEEK) return
         Thread({
             Thread.sleep(15000)
-            if (queue.activeCount() == 0) runEngineUpdate()
+            // Un error aquí (motor sin preparar, disco lleno) cerraría la app: se registra y se reintenta al volver a abrirla.
+            runCatching { if (queue.activeCount() == 0) runEngineUpdate() }
+                .onFailure { Log.w("Kapta", "No se pudo revisar el motor", it) }
         }, "revisar-motor").start()
     }
 
@@ -71,6 +74,7 @@ class KaptaApp : Application() {
         engineUpdating = true
         try {
             val result = Engine.update(this)
+                ?: return org.json.JSONObject().put("ok", false).put("message", "El motor está en uso. Inténtalo de nuevo en un momento.")
             store.updateSettings(org.json.JSONObject().put("lastEngineCheck", System.currentTimeMillis()))
             return result
         } finally {

@@ -21,6 +21,9 @@ object Sites {
         listOf("reddit.com", "redd.it") to Site("reddit", "https://www.reddit.com/login/", listOf("https://www.reddit.com"))
     )
 
+    /** Segundo nivel que en muchos países es parte del sufijo público (co.uk, com.mx, gob.ar…), no el nombre del sitio. */
+    private val SECOND_LEVEL = setOf("ac", "co", "com", "edu", "gob", "gov", "gouv", "go", "mil", "ne", "net", "nom", "or", "org")
+
     private fun host(url: String): String? = try {
         URI(url.trim()).host?.lowercase()?.removePrefix("www.")
     } catch (_: Exception) {
@@ -33,10 +36,11 @@ object Sites {
     fun forUrl(url: String): Site? {
         val h = host(url) ?: return null
         for ((domains, site) in KNOWN) if (domains.any { matches(h, it) }) return site
-        // Otros sitios: el dominio principal (últimas dos partes), con su página de inicio.
+        // Otros sitios: el dominio principal (últimas dos partes, o tres en sufijos como co.uk), con su página de inicio.
         val parts = h.split('.').filter { it.isNotEmpty() }
-        if (parts.size < 2) return null
-        val domain = parts.takeLast(2).joinToString(".")
+        val size = if (parts.size >= 2 && parts.last().length == 2 && parts[parts.size - 2] in SECOND_LEVEL) 3 else 2
+        if (parts.size < size) return null
+        val domain = parts.takeLast(size).joinToString(".")
         return Site(domain, "https://$domain/", listOf("https://$domain", "https://www.$domain"))
     }
 

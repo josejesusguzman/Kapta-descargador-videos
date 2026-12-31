@@ -27,7 +27,7 @@
     "build:linux:arm64": "node scripts/fetch-binaries.mjs --platform=linux --arch=arm64 && npm run typecheck && npm run build && electron-builder --linux AppImage deb rpm --arm64 --config electron-builder.yml --publish never",
     "build:mobile": "vite build -c vite.mobile.config.ts",
     "android:sync": "npm run build:mobile && cap sync android",
-    "build:android": "npm run typecheck && npm run android:sync && cd android && ./gradlew --no-daemon testReleaseUnitTest assembleRelease"
+    "build:android": "npm run typecheck && npm run android:sync && node scripts/gradle.mjs --no-daemon testReleaseUnitTest assembleRelease"
   },
   "devDependencies": {
     "@capacitor/android": "8.5.3",

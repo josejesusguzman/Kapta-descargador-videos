@@ -8,6 +8,7 @@ import com.kapta.descargador.core.CookieFile
 import com.kapta.descargador.core.Site
 import com.kapta.descargador.core.Sites
 import java.io.File
+import java.io.IOException
 import java.net.URI
 
 class Cookies(ctx: Context) {
@@ -43,8 +44,12 @@ class Cookies(ctx: Context) {
     private fun write(key: String, text: String) {
         dir.mkdirs()
         val tmp = File(dir, "$key.tmp")
-        tmp.writeText(text)
-        tmp.renameTo(file(key))
+        try {
+            tmp.writeText(text)
+            if (!tmp.renameTo(file(key))) throw IOException("No se pudo guardar la sesión")
+        } finally {
+            tmp.delete()
+        }
     }
 
     /** Borra la sesión guardada y las cookies de ese sitio en el WebView de inicio de sesión. */
@@ -55,8 +60,9 @@ class Cookies(ctx: Context) {
             val host = URI(url).host
             val domain = host.removePrefix("www.").removePrefix("m.")
             cm.getCookie(url)?.split(";")?.mapNotNull { it.substringBefore('=', "").trim().takeIf { n -> n.isNotEmpty() } }?.forEach { name ->
-                cm.setCookie(url, "$name=; Max-Age=0; Path=/")
-                cm.setCookie(url, "$name=; Max-Age=0; Path=/; Domain=.$domain")
+                // Con Secure: sin él, el WebView ignora el borrado de las cookies __Secure- y __Host-.
+                cm.setCookie(url, "$name=; Max-Age=0; Path=/; Secure")
+                cm.setCookie(url, "$name=; Max-Age=0; Path=/; Domain=.$domain; Secure")
             }
         }
         cm.flush()

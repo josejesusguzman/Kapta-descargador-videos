@@ -25,6 +25,9 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
 
 /** La descarga se canceló (no es un error que mostrar). */
 class CanceledError : Exception("Cancelado")
@@ -33,6 +36,9 @@ object Engine {
     private val ready = CountDownLatch(1)
     @Volatile private var initError: Throwable? = null
     @Volatile private var cachedVersion: String? = null
+
+    /** Ejecutar yt-dlp toma el lado de lectura; actualizarlo, el de escritura: el actualizador borra el motor antes de copiar el nuevo. */
+    private val engineLock = ReentrantReadWriteLock()
 
     /** Descomprime Python y FFmpeg la primera vez (tarda unos segundos): se llama en un hilo aparte al abrir la app. */
     fun init(ctx: Context) {
@@ -70,7 +76,7 @@ object Engine {
         awaitReady()
         val site = Sites.forUrl(clean)
         val out = try {
-            YoutubeDL.execute(request(ctx, Args.analyzeArgs(clean, cookies.fileFor(site))), null, null).out
+            engineLock.read { YoutubeDL.execute(request(ctx, Args.analyzeArgs(clean, cookies.fileFor(site))), null, null).out }
         } catch (e: YoutubeDLException) {
             throw friendly(e.message ?: "", site)
         } catch (e: YoutubeDL.CanceledException) {
@@ -203,9 +209,13 @@ object Engine {
         try {
             if (isCanceled()) throw CanceledError()
             val args = Args.downloadArgs(req, outputDir.absolutePath, tempDir.absolutePath, cookies.fileFor(site), fileMark)
+            // Si se está actualizando el motor, espera a que termine (sin dejar de atender la cancelación).
+            while (!engineLock.readLock().tryLock(250, TimeUnit.MILLISECONDS)) if (isCanceled()) throw CanceledError()
             try {
                 // stderr junto con stdout: así llegan también las etapas de post-proceso y los errores.
                 YoutubeDL.execute(request(ctx, args), jobId, true) { _, _, line ->
+                    // Si se canceló mientras arrancaba, el proceso aún no estaba registrado y cancel() no lo encontró.
+                    if (isCanceled()) cancel(jobId)
                     if (line.isEmpty()) return@execute
                     tail.append(line).append('\n')
                     if (tail.length > 20000) tail.delete(0, tail.length - 20000)
@@ -218,6 +228,8 @@ object Engine {
                 throw friendly(tail.toString().ifEmpty { e.message ?: "" }, site)
             } catch (e: InterruptedException) {
                 throw CanceledError()
+            } finally {
+                engineLock.readLock().unlock()
             }
             if (isCanceled()) throw CanceledError()
 
@@ -244,16 +256,23 @@ object Engine {
         cachedVersion?.let { return it }
         return try {
             awaitReady()
-            val v = YoutubeDL.execute(request(ctx, listOf("--version")), null, null).out.trim()
+            // Durante una actualización no espera: se vuelve a preguntar después.
+            if (!engineLock.readLock().tryLock()) return "?"
+            val v = try {
+                YoutubeDL.execute(request(ctx, listOf("--version")), null, null).out.trim()
+            } finally {
+                engineLock.readLock().unlock()
+            }
             v.ifEmpty { "?" }.also { cachedVersion = it }
         } catch (_: Exception) {
             "?"
         }
     }
 
-    /** Actualiza yt-dlp desde sus releases de GitHub (lo hace youtubedl-android). */
-    fun update(ctx: Context): JSONObject {
+    /** Actualiza yt-dlp desde sus releases de GitHub (lo hace youtubedl-android). null si el motor está en uso. */
+    fun update(ctx: Context): JSONObject? {
         awaitReady()
+        if (!engineLock.writeLock().tryLock()) return null
         return try {
             val status = YoutubeDL.updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.STABLE)
             cachedVersion = null
@@ -265,6 +284,8 @@ object Engine {
             }
         } catch (_: Exception) {
             JSONObject().put("ok", false).put("message", "No se pudo actualizar el motor. Revisa tu conexión e inténtalo de nuevo.")
+        } finally {
+            engineLock.writeLock().unlock()
         }
     }
 

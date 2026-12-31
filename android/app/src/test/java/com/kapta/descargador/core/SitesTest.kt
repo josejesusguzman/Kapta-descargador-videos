@@ -1,6 +1,7 @@
 package com.kapta.descargador.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,6 +22,15 @@ class SitesTest {
         assertNull(Sites.forUrl("no es un link"))
     }
 
+    @Test fun sufijosDeDosPartesConservanElNombreDelSitio() {
+        val s = Sites.forUrl("https://player.example.co.uk/video")
+        assertEquals("example.co.uk", s?.key)
+        assertEquals("https://example.co.uk/", s?.loginUrl)
+        assertEquals(s, Sites.forKey("example.co.uk"))
+        assertEquals("ejemplo.com.mx", Sites.forUrl("https://ejemplo.com.mx/v")?.key)
+        assertNull(Sites.forKey("co.uk"))
+    }
+
     @Test fun lasClavesNoPuedenSalirseDeLaCarpeta() {
         assertNull(Sites.forKey("../settings"))
         assertNull(Sites.forKey(".."))
@@ -35,5 +45,11 @@ class SitesTest {
         assertTrue(file.startsWith(CookieFile.HEADER))
         assertEquals(2, file.lines().count { it.startsWith(".youtube.com") })
         assertTrue(CookieFile.looksValid(file))
+    }
+
+    @Test fun cookiesTxtSoloConHttpOnlyEsValido() {
+        val row = ".ejemplo.mx\tTRUE\t/\tTRUE\t2000000000\tSID\tabc"
+        assertTrue(CookieFile.looksValid("${CookieFile.HEADER}\n\n#HttpOnly_$row\n"))
+        assertFalse(CookieFile.looksValid("${CookieFile.HEADER}\n# $row\n"))
     }
 }

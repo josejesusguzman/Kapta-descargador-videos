@@ -155,9 +155,12 @@ class Store(private val ctx: Context) {
 
     private fun uriOf(h: JSONObject): Uri? = h.optString("uri").takeIf { it.startsWith("content://") }?.let(Uri::parse)
 
-    /** El archivo de la galería que corresponde a una ruta de la Biblioteca o de la lista de descargas. */
+    /**
+     * El archivo de la galería que corresponde a una ruta de la Biblioteca o de la lista de descargas. Si ya no está en el
+     * historial (se quitó de la Biblioteca o salió por antigüedad), se busca por su ruta.
+     */
     @Synchronized
-    fun uriFor(filePath: String): Uri? = load().firstOrNull { it.optString("filePath") == filePath }?.let(::uriOf)
+    fun uriFor(filePath: String): Uri? = load().firstOrNull { it.optString("filePath") == filePath }?.let(::uriOf) ?: Gallery.uriFor(ctx, filePath)
 
     companion object {
         private const val MAX_HISTORY = 500

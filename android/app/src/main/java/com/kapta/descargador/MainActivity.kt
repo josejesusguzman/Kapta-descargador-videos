@@ -5,15 +5,20 @@ import android.os.Bundle
 import com.getcapacitor.BridgeActivity
 
 class MainActivity : BridgeActivity() {
+    private var restoring = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(KaptaPlugin::class.java)
+        // Capacitor llama a onNewIntent con el intent inicial dentro de super.onCreate; si Android está restaurando la
+        // pantalla, ese link ya se atendió.
+        restoring = savedInstanceState != null
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) handleShare(intent)
+        restoring = false
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleShare(intent)
+        if (!restoring) handleShare(intent)
     }
 
     override fun onResume() {

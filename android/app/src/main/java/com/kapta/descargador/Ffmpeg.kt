@@ -34,15 +34,27 @@ object Ffmpeg {
         }
     }
 
+    /** Salida del proceso, o null si falla o no termina a tiempo. Se lee en otro hilo para que el límite cuente desde el inicio. */
+    private fun output(p: Process, seconds: Long): String? {
+        val out = StringBuilder()
+        val reader = Thread { runCatching { out.append(p.inputStream.bufferedReader().readText()) } }.apply { start() }
+        try {
+            if (!p.waitFor(seconds, TimeUnit.SECONDS) || p.exitValue() != 0) return null
+            reader.join(5000)
+            return if (reader.isAlive) null else out.toString()
+        } finally {
+            p.destroy()
+        }
+    }
+
     fun probe(ctx: Context, file: File): ProbeResult = try {
         val p = process(
             ctx, "libffprobe.so",
             listOf("-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height:format=duration", "-of", "json", file.absolutePath)
         ).redirectErrorStream(false).start()
         p.errorStream.close()
-        val out = p.inputStream.bufferedReader().readText()
-        if (!p.waitFor(30, TimeUnit.SECONDS) || p.exitValue() != 0) {
-            p.destroy()
+        val out = output(p, 30)
+        if (out == null) {
             ProbeResult()
         } else {
             val j = JSONObject(out)
@@ -67,11 +79,7 @@ object Ffmpeg {
             listOf("-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=1280x720:d=0.3", "-frames:v", "5") +
                 enc.args(720) + listOf("-f", "null", "-")
         ).redirectErrorStream(true).start()
-        p.inputStream.use { it.readBytes() }
-        if (!p.waitFor(15, TimeUnit.SECONDS)) {
-            p.destroy()
-            false
-        } else p.exitValue() == 0
+        output(p, 15) != null
     } catch (_: Exception) {
         false
     }
@@ -96,12 +104,15 @@ object Ffmpeg {
         val args = listOf("-hide_banner", "-loglevel", "error", "-y", "-i", input.absolutePath, "-map", "0:v:0", "-map", "0:a:0?") +
             enc.args(info.height ?: 1080) +
             listOf("-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", output.absolutePath)
+        if (isCanceled()) return false
         val p = try {
             process(ctx, "libffmpeg.so", args).redirectErrorStream(false).start()
         } catch (_: Exception) {
             return false
         }
         onProcess(p)
+        // Se canceló entre arrancarlo y registrarlo: nadie más lo va a cerrar.
+        if (isCanceled()) p.destroy()
         try {
             // stderr se descarta en otro hilo para que FFmpeg no se bloquee si escribe mucho.
             Thread { runCatching { p.errorStream.use { it.readBytes() } } }.start()
@@ -123,7 +134,7 @@ object Ffmpeg {
         }
     }
 
-    /** Recodifica `file` a H.264 en el mismo lugar. Si el encoder por hardware falla, reintenta con CPU. */
+    /** Recodifica `file` a H.264 y devuelve el MP4 que lo reemplaza (WebM no admite H.264 ni AAC). Si el encoder por hardware falla, reintenta con CPU. */
     fun recodeForEditing(
         ctx: Context,
         file: File,
@@ -131,8 +142,9 @@ object Ffmpeg {
         onProgress: (Double) -> Unit,
         isCanceled: () -> Boolean,
         onProcess: (Process?) -> Unit
-    ) {
-        val tmp = File(file.parentFile, file.name.replace(Regex("""\.(\w+)$"""), ".editando.$1"))
+    ): File {
+        val out = File(file.parentFile, file.nameWithoutExtension + ".mp4")
+        val tmp = File(file.parentFile, file.nameWithoutExtension + ".editando.mp4")
         val enc = detectEncoder(ctx)
         var ok = encode(ctx, enc, file, tmp, info, onProgress, isCanceled, onProcess)
         if (!ok && !isCanceled() && enc !== CPU) {
@@ -144,9 +156,11 @@ object Ffmpeg {
             if (isCanceled()) throw CanceledError()
             throw UserError("No se pudo optimizar el video para edición. Desactiva \"Compatible con editores\" e inténtalo de nuevo.")
         }
-        if (!tmp.renameTo(file)) {
+        if (!tmp.renameTo(out)) {
             tmp.delete()
             throw UserError("No se pudo optimizar el video para edición. Desactiva \"Compatible con editores\" e inténtalo de nuevo.")
         }
+        if (out != file) file.delete()
+        return out
     }
 }

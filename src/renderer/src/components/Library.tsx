@@ -61,15 +61,15 @@ export function Library(p: Props) {
                 }`}
                 onClick={(e) => e.stopPropagation()}
               >
+                {usable && (
+                  <button onClick={() => p.onOpen(item.filePath)} title="Abrir" aria-label="Abrir" className="rounded-md bg-black/70 p-1.5 hover:bg-black">
+                    <PlayIcon size={14} />
+                  </button>
+                )}
                 {usable && p.onShow && (
-                  <>
-                    <button onClick={() => p.onOpen(item.filePath)} title="Abrir" aria-label="Abrir" className="rounded-md bg-black/70 p-1.5 hover:bg-black">
-                      <PlayIcon size={14} />
-                    </button>
-                    <button onClick={() => p.onShow?.(item.filePath)} title="Mostrar en la carpeta" aria-label="Mostrar en la carpeta" className="rounded-md bg-black/70 p-1.5 hover:bg-black">
-                      <FolderIcon size={14} />
-                    </button>
-                  </>
+                  <button onClick={() => p.onShow?.(item.filePath)} title="Mostrar en la carpeta" aria-label="Mostrar en la carpeta" className="rounded-md bg-black/70 p-1.5 hover:bg-black">
+                    <FolderIcon size={14} />
+                  </button>
                 )}
                 <button onClick={() => p.onRemove(item.id)} title="Quitar de la biblioteca (no borra el archivo)" aria-label="Quitar de la biblioteca" className="rounded-md bg-black/70 p-1.5 hover:bg-black">
                   <TrashIcon size={14} />

@@ -66,7 +66,7 @@ class LoginActivity : Activity() {
             })
             addView(button("cookies.txt") { pickCookiesFile() })
             addView(button("Cancelar") { complete(false) })
-            addView(button("Listo") { complete(app().cookies.saveFromWebView(site), notifyIfEmpty = true) })
+            addView(button("Listo") { trySave { app().cookies.saveFromWebView(site) }?.let { complete(it, notifyIfEmpty = true) } })
         }
 
         val root = LinearLayout(this).apply {
@@ -89,6 +89,14 @@ class LoginActivity : Activity() {
         setOnClickListener { onClick() }
     }
 
+    /** Resultado de guardar la sesión, o null (con aviso) si no se pudo escribir: la pantalla sigue abierta para reintentar. */
+    private fun trySave(save: () -> Boolean): Boolean? = try {
+        save()
+    } catch (_: Exception) {
+        Toast.makeText(this, "No se pudo guardar la sesión. Revisa el espacio del teléfono e inténtalo de nuevo.", Toast.LENGTH_LONG).show()
+        null
+    }
+
     private fun pickCookiesFile() {
         val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/*")
         @Suppress("DEPRECATION")
@@ -106,7 +114,8 @@ class LoginActivity : Activity() {
         } catch (_: Exception) {
             null
         }
-        if (text != null && app().cookies.import(site, text)) complete(true)
+        val saved = if (text == null) false else trySave { app().cookies.import(site, text) } ?: return
+        if (saved) complete(true)
         else Toast.makeText(this, "Ese archivo no es un cookies.txt válido.", Toast.LENGTH_LONG).show()
     }
 
@@ -127,7 +136,8 @@ class LoginActivity : Activity() {
     }
 
     override fun onDestroy() {
-        if (!finished) {
+        // Si Android solo la está recreando (p. ej. por un cambio de idioma), la respuesta la da la pantalla nueva.
+        if (!finished && isFinishing) {
             pending?.invoke(false)
             pending = null
         }
