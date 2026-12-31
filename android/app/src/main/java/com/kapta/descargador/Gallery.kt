@@ -64,9 +64,12 @@ object Gallery {
                 }
             } ?: throw UserError("No se pudo guardar el archivo en la galería.")
             if (isCanceled()) throw CanceledError()
-            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            // 0 filas: no se publicó (p. ej. alguien borró la fila), así que el archivo anterior no se debe tocar.
+            val published = resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            if (published == 0) throw UserError("No se pudo guardar el archivo en la galería.")
         } catch (e: Exception) {
-            resolver.delete(uri, null, null)
+            // Si la fila ya no existe, borrarla también falla: importa el error original.
+            runCatching { resolver.delete(uri, null, null) }
             if (e is UserError || e is CanceledError) throw e
             if (e.message?.contains("ENOSPC") == true || e.message?.contains("No space") == true) {
                 throw UserError("No hay espacio suficiente en el teléfono.")
