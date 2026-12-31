@@ -1,6 +1,7 @@
 // Recodificación "compatible con editores": convierte VP9/AV1 a H.264 para que CapCut lo importe sin problemas.
 import { execFile, spawn } from 'node:child_process'
-import { renameSync, rmSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, renameSync, rmSync } from 'node:fs'
 import { ffmpegPath, ffprobePath } from './binaries'
 import { killTree, UserError } from './ytdlp'
 
@@ -132,14 +133,19 @@ function encode(
   })
 }
 
-/** Recodifica `file` a H.264 en el mismo lugar. Si el encoder de GPU falla, reintenta con CPU. */
+/**
+ * Recodifica `file` a H.264 y devuelve la ruta del MP4 (WebM no admite H.264 ni AAC). Si `file` ya era .mp4, lo reemplaza;
+ * si no, el original queda junto al MP4 y nunca se pisa otro MP4 que ya existiera. Si el encoder de GPU falla, reintenta con CPU.
+ */
 export async function recodeForEditing(
   file: string,
   info: ProbeResult,
   onProgress: (percent: number) => void,
   signal: AbortSignal
-): Promise<void> {
-  const tmp = file.replace(/\.(\w+)$/, '.editando.$1')
+): Promise<string> {
+  const base = file.replace(/\.\w+$/, '')
+  // Nombre único: no choca con otra conversión del mismo video ni con un archivo del usuario.
+  const tmp = `${base}.editando-${randomUUID().slice(0, 8)}.mp4`
   const enc = await detectEncoder()
   let ok = await encode(enc, file, tmp, info, onProgress, signal)
   if (!ok && !signal.aborted && enc !== CPU) {
@@ -151,5 +157,13 @@ export async function recodeForEditing(
     if (signal.aborted) throw new UserError('Cancelado')
     throw new UserError('No se pudo optimizar el video para edición. Desactiva "Compatible con editores" e inténtalo de nuevo.')
   }
-  renameSync(tmp, file)
+  let out = `${base}.mp4`
+  for (let n = 2; out !== file && existsSync(out); n++) out = `${base} (${n}).mp4`
+  try {
+    renameSync(tmp, out)
+  } catch (err) {
+    rmSync(tmp, { force: true })
+    throw err
+  }
+  return out
 }
