@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { recodeForEditing } from './ffmpeg'
 
@@ -12,7 +12,7 @@ vi.mock('node:child_process', () => ({
     const output = args[args.length - 1]
     const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: { resume: () => undefined } })
     setImmediate(() => {
-      const ok = !output.endsWith('.webm') && !output.includes('falla')
+      const ok = !output.endsWith('.webm') && !basename(output).startsWith('falla')
       writeFileSync(output, ok ? 'h264' : 'a medias')
       child.emit('close', ok ? 0 : 1)
     })
@@ -53,6 +53,13 @@ it.each([false, true])('no toca un .editando.mp4 ajeno (con error de FFmpeg: %s)
   else await recode(webm)
   expect(readFileSync(other, 'utf8')).toBe('del usuario')
   expect(readdirSync(dir)).toHaveLength(fails ? 2 : 3)
+})
+
+it('borra su temporal si no puede poner el MP4 en su lugar', async () => {
+  // Una carpeta con ese nombre hace fallar el renombrado final.
+  mkdirSync(join(dir, 'video.mp4'))
+  await expect(recode(join(dir, 'video.mp4'))).rejects.toThrow()
+  expect(readdirSync(dir)).toEqual(['video.mp4'])
 })
 
 it('un MP4 se reemplaza en el mismo lugar, sin dejar temporales', async () => {

@@ -159,6 +159,11 @@ export async function recodeForEditing(
   }
   let out = `${base}.mp4`
   for (let n = 2; out !== file && existsSync(out); n++) out = `${base} (${n}).mp4`
-  renameSync(tmp, out)
+  try {
+    renameSync(tmp, out)
+  } catch (err) {
+    rmSync(tmp, { force: true })
+    throw err
+  }
   return out
 }
