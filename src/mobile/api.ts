@@ -31,6 +31,7 @@ interface KaptaPlugin {
   engineInfo(): Promise<EngineInfo>
   updateEngine(): Promise<EngineUpdateResult>
   appVersion(): Promise<{ version: string }>
+  conversionSupported(): Promise<{ supported: boolean }>
   login(o: { site: string }): Promise<{ ok: boolean }>
   logout(o: { site: string }): Promise<void>
   listLogins(): Promise<{ sites: string[] }>
@@ -95,6 +96,7 @@ export function createMobileApi(): KaptaDescargadorApi {
     updateEngine: () => call(Kapta.updateEngine()),
     appVersion: async () => (await call(Kapta.appVersion())).version,
 
+    conversionSupported: async () => (await call(Kapta.conversionSupported())).supported,
     login: async (site) => (await call(Kapta.login({ site }))).ok,
     logout: (site) => call(Kapta.logout({ site })),
     listLogins: async () => (await call(Kapta.listLogins())).sites

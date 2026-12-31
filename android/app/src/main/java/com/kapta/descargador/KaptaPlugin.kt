@@ -173,6 +173,9 @@ class KaptaPlugin : Plugin() {
         JSObject().put("version", info.versionName ?: "")
     }
 
+    @PluginMethod
+    fun conversionSupported(call: PluginCall) = sync(call) { JSObject().put("supported", Ffmpeg.supported()) }
+
     // ---------- Sesiones (solo cuando un sitio las pide) ----------
 
     /** Se responde al cerrar la pantalla de inicio de sesión. */

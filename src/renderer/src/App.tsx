@@ -22,6 +22,8 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   /** Sitio que pidió iniciar sesión al analizar (solo Android): el aviso ofrece hacerlo. */
   const [loginSite, setLoginSite] = useState<string | null>(null)
+  /** FFmpeg no arranca en este teléfono (solo Android); se puede cerrar y vuelve al reabrir la app. */
+  const [noConversion, setNoConversion] = useState(false)
   const [mode, setMode] = useState<Mode>('video')
   const [quality, setQuality] = useState(1080)
   const [audioFormat, setAudioFormat] = useState<AudioFormat>('mp3')
@@ -45,6 +47,7 @@ export default function App() {
       setCompat(s.editorCompatible)
     })
     void api.listJobs().then(setJobs)
+    void api.conversionSupported?.().then((ok) => setNoConversion(!ok))
     refreshHistory()
     const offJob = api.onJobUpdate((job) =>
       setJobs((list) => {
@@ -259,6 +262,19 @@ export default function App() {
           />
 
           <div className="mt-4">
+            {noConversion && (
+              <div role="status" className="mb-4 flex items-start gap-3 rounded-xl border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-[13.5px]">
+                <AlertIcon size={18} className="mt-0.5 shrink-0 text-amber-400" />
+                <p className="flex-1">
+                  Tu teléfono usa memoria de 16 KB y el conversor de la app (FFmpeg) todavía no es compatible. Pueden fallar
+                  los videos que hay que unir (como YouTube en 1080p), la descarga de solo audio y la opción “Compatible con
+                  editores”.
+                </p>
+                <button onClick={() => setNoConversion(false)} className="text-muted hover:text-ink" aria-label="Cerrar aviso de compatibilidad">
+                  <XIcon size={16} />
+                </button>
+              </div>
+            )}
             {error && (
               <div role="alert" className="mb-4 flex items-start gap-3 rounded-xl border border-bad/40 bg-bad/10 px-4 py-3 text-[13.5px]">
                 <AlertIcon size={18} className="mt-0.5 shrink-0 text-bad" />

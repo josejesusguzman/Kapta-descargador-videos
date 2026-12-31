@@ -144,6 +144,8 @@ export interface KaptaDescargadorApi {
   updateEngine(): Promise<EngineUpdateResult>
   appVersion(): Promise<string>
 
+  /** Solo Android: false si FFmpeg no arranca en este teléfono (páginas de memoria de 16 KB). */
+  conversionSupported?(): Promise<boolean>
   /** Solo Android: abre el inicio de sesión del sitio; true si quedó una sesión guardada. */
   login?(site: string): Promise<boolean>
   logout?(site: string): Promise<void>

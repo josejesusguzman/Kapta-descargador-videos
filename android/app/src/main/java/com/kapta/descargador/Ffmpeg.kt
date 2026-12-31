@@ -3,6 +3,8 @@
 package com.kapta.descargador
 
 import android.content.Context
+import android.system.Os
+import android.system.OsConstants
 import com.kapta.descargador.core.UserError
 import org.json.JSONObject
 import java.io.File
@@ -22,6 +24,12 @@ object Ffmpeg {
         Encoder("libx264") { _ -> listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p") }
     )
     private val CPU = ENCODERS.last()
+
+    /**
+     * En equipos con páginas de memoria de 16 KB este FFmpeg no arranca: youtubedl-android 0.18.1 trae libwebp alineada a
+     * 4 KB (https://github.com/yausername/youtubedl-android/issues/365). La interfaz lo avisa; quitar cuando se corrija.
+     */
+    fun supported(): Boolean = Os.sysconf(OsConstants._SC_PAGESIZE) <= 4096
 
     private fun binDir(ctx: Context) = File(ctx.applicationInfo.nativeLibraryDir)
 
